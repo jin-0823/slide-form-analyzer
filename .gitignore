@@ -1,0 +1,17 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+
+# 動画や計測結果は公開リポジトリに含めない（設計書 2章）
+*.mp4
+*.mov
+*.MOV
+*.MP4
+*.webm
+samples/
+
+# WASM とモデルファイルはサイズが大きいためリポジトリに含めず、
+# ローカル配置および GitHub Actions のビルド時に取得する
+public/wasm/
+public/models/
