@@ -91,11 +91,13 @@ export function mountStage1App(root: HTMLElement): void {
             </div>
 
             <div class="field">
-              <label>検出モデル（設計書 9章の検証用）</label>
-              <div class="segmented">
-                <button id="btn-model-full" type="button" class="btn-active">full（標準）</button>
-                <button id="btn-model-heavy" type="button">heavy（高精度）</button>
+              <label>検出モデル</label>
+              <div class="btn-row">
+                <button id="btn-model-vitpose" type="button" class="btn-active">ViTPose（HF・高精度）</button>
+                <button id="btn-model-full" type="button">MediaPipe full</button>
+                <button id="btn-model-heavy" type="button">MediaPipe heavy</button>
               </div>
+              <p class="info-text">ViTPose は初回のみ Hugging Face からモデルを取得します（PC ブラウザ向け）。</p>
             </div>
 
             <button id="btn-start-analysis" type="button" class="btn-primary btn-full" disabled>
@@ -256,6 +258,7 @@ export function mountStage1App(root: HTMLElement): void {
   const btnCrop20 = root.querySelector<HTMLButtonElement>("#btn-crop-20")!;
   const btnCrop25 = root.querySelector<HTMLButtonElement>("#btn-crop-25")!;
   const btnCrop30 = root.querySelector<HTMLButtonElement>("#btn-crop-30")!;
+  const btnModelVitpose = root.querySelector<HTMLButtonElement>("#btn-model-vitpose")!;
   const btnModelFull = root.querySelector<HTMLButtonElement>("#btn-model-full")!;
   const btnModelHeavy = root.querySelector<HTMLButtonElement>("#btn-model-heavy")!;
   const btnStartAnalysis = root.querySelector<HTMLButtonElement>("#btn-start-analysis")!;
@@ -311,7 +314,7 @@ export function mountStage1App(root: HTMLElement): void {
   let endSec: number = CONFIG.DEFAULT_RANGE_SEC;
   let fps: FpsOption = CONFIG.DEFAULT_FPS;
   let cropMultiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER;
-  let modelVariant: PoseModelVariant = "full";
+  let modelVariant: PoseModelVariant = "vitpose";
   let initialBox: Rect | null = null;
   let abortController: AbortController | null = null;
 
@@ -647,17 +650,25 @@ export function mountStage1App(root: HTMLElement): void {
   btnCrop25.addEventListener("click", () => setCropMultiplier(2.5, btnCrop25));
   btnCrop30.addEventListener("click", () => setCropMultiplier(3.0, btnCrop30));
 
-  // モデル切り替え（full / heavy）
-  btnModelFull.addEventListener("click", () => {
-    modelVariant = "full";
-    btnModelFull.classList.add("btn-active");
-    btnModelHeavy.classList.remove("btn-active");
-  });
-  btnModelHeavy.addEventListener("click", () => {
-    modelVariant = "heavy";
-    btnModelHeavy.classList.add("btn-active");
-    btnModelFull.classList.remove("btn-active");
-  });
+  // モデル切り替え（ViTPose / MediaPipe full / heavy）
+  function setModelVariant(
+    variant: PoseModelVariant,
+    activeBtn: HTMLButtonElement
+  ): void {
+    modelVariant = variant;
+    for (const btn of [btnModelVitpose, btnModelFull, btnModelHeavy]) {
+      btn.classList.toggle("btn-active", btn === activeBtn);
+    }
+  }
+  btnModelVitpose.addEventListener("click", () =>
+    setModelVariant("vitpose", btnModelVitpose)
+  );
+  btnModelFull.addEventListener("click", () =>
+    setModelVariant("full", btnModelFull)
+  );
+  btnModelHeavy.addEventListener("click", () =>
+    setModelVariant("heavy", btnModelHeavy)
+  );
 
   // 囲み直し画面のボタン
   btnResumeAnalysis.addEventListener("click", () => {
@@ -706,7 +717,9 @@ export function mountStage1App(root: HTMLElement): void {
     const signal = abortController.signal;
 
     try {
-      await detector.init(modelVariant);
+      await detector.init(modelVariant, (msg) => {
+        analyzeStatus.textContent = msg;
+      });
     } catch (err) {
       showScreen("setup");
       videoError.textContent = `モデルの読み込みに失敗しました: ${
@@ -746,7 +759,7 @@ export function mountStage1App(root: HTMLElement): void {
         throw err;
       }
 
-      let outcome = detector.detectInCrop(video, currentCrop);
+      let outcome = await detector.detectInCrop(video, currentCrop);
 
       if (outcome.landmarks === null) {
         consecutiveMisses++;
@@ -764,7 +777,7 @@ export function mountStage1App(root: HTMLElement): void {
         currentCrop = expandInitialRect(newBox, videoWidth, videoHeight);
         consecutiveMisses = 0;
         // 囲み直した枠で同じコマを再検出
-        outcome = detector.detectInCrop(video, currentCrop);
+        outcome = await detector.detectInCrop(video, currentCrop);
       }
 
       if (outcome.hasAllRequiredJoints) {

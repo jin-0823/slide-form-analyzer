@@ -10,7 +10,7 @@ export type CaptureType = "pan" | "follow";
 export type ViewType = "side" | "front" | "back";
 export type Direction = "toRight" | "toLeft";
 export type FpsOption = 15 | 30;
-export type PoseModelVariant = "full" | "heavy";
+export type PoseModelVariant = "full" | "heavy" | "vitpose";
 
 /** 元動画のピクセル座標（xは右が正、yは下が正） */
 export interface Point2D {
@@ -72,8 +72,8 @@ export interface Stage1Result {
   elapsedMs: number;
   /** 途中で中止されたか */
   cancelled: boolean;
-  /** 検出に使用したバックエンド（GPU / CPU） */
-  delegate: "GPU" | "CPU";
+  /** 検出に使用したバックエンド（GPU / CPU / WebGPU / WASM） */
+  delegate: "GPU" | "CPU" | "WebGPU" | "WASM";
   /** 使用したモデル種別 */
   modelVariant: PoseModelVariant;
   /** 使用した切り抜き倍率 */

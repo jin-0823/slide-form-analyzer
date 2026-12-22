@@ -13,6 +13,7 @@ import {
   isHipDriftExceeded,
   mapCropNormalizedToVideoPixel,
 } from "./crop";
+import { VitPoseDetector } from "./vitpose";
 
 export interface DetectionOutcome {
   landmarks: BodyLandmarks | null;
@@ -28,30 +29,46 @@ const JOINT_ENTRIES = Object.entries(LANDMARK_INDEX) as [JointName, number][];
  */
 export class PoseDetector {
   private landmarker: PoseLandmarker | null = null;
+  private vitpose: VitPoseDetector | null = null;
   private loadedVariant: PoseModelVariant | null = null;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private delegateUsed: "GPU" | "CPU" = "GPU";
+  private delegateUsed: "GPU" | "CPU" | "WebGPU" | "WASM" = "GPU";
 
   constructor() {
     this.canvas = document.createElement("canvas");
-    const ctx = this.canvas.getContext("2d", { willReadFrequently: false });
+    const ctx = this.canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) {
       throw new Error("2Dキャンバスの初期化に失敗しました");
     }
     this.ctx = ctx;
   }
 
-  get delegate(): "GPU" | "CPU" {
+  get delegate(): "GPU" | "CPU" | "WebGPU" | "WASM" {
     return this.delegateUsed;
   }
 
   /**
-   * MediaPipe の WASM と指定モデル（full / heavy）を読み込む。
-   * GPU で失敗した場合は CPU に自動で切り替える。
+   * 指定モデル（MediaPipe full / heavy または Hugging Face ViTPose）を読み込む。
    */
-  async init(variant: PoseModelVariant = "full"): Promise<void> {
-    if (this.landmarker && this.loadedVariant === variant) return;
+  async init(
+    variant: PoseModelVariant = "full",
+    onProgress?: (text: string) => void
+  ): Promise<void> {
+    if (this.loadedVariant === variant) {
+      if (variant === "vitpose" && this.vitpose) return;
+      if (variant !== "vitpose" && this.landmarker) return;
+    }
+
+    if (variant === "vitpose") {
+      if (!this.vitpose) {
+        this.vitpose = new VitPoseDetector();
+      }
+      await this.vitpose.init(onProgress);
+      this.delegateUsed = this.vitpose.backendLabel;
+      this.loadedVariant = "vitpose";
+      return;
+    }
 
     if (this.landmarker) {
       this.landmarker.close();
@@ -59,6 +76,7 @@ export class PoseDetector {
       this.loadedVariant = null;
     }
 
+    onProgress?.(`MediaPipe（${variant}）を読み込んでいます…`);
     const baseUrl = import.meta.env.BASE_URL;
     const wasmPath = `${baseUrl}wasm`;
     const modelFile =
@@ -97,11 +115,10 @@ export class PoseDetector {
   /**
    * 動画の現在フレームから指定矩形を切り抜き、長辺 640px にリサイズして骨格を検出する。
    */
-  detectInCrop(video: HTMLVideoElement, crop: Rect): DetectionOutcome {
-    if (!this.landmarker) {
-      throw new Error("PoseDetector が初期化されていません");
-    }
-
+  async detectInCrop(
+    video: HTMLVideoElement,
+    crop: Rect
+  ): Promise<DetectionOutcome> {
     const scaled = computeScaledSize(
       crop.width,
       crop.height,
@@ -126,6 +143,17 @@ export class PoseDetector {
       scaled.width,
       scaled.height
     );
+
+    if (this.loadedVariant === "vitpose") {
+      if (!this.vitpose) {
+        throw new Error("VitPoseDetector が初期化されていません");
+      }
+      return this.vitpose.detectCanvas(this.canvas, crop);
+    }
+
+    if (!this.landmarker) {
+      throw new Error("PoseDetector が初期化されていません");
+    }
 
     const result = this.landmarker.detect(this.canvas);
     const pose = result.landmarks[0];
@@ -173,5 +201,8 @@ export class PoseDetector {
   close(): void {
     this.landmarker?.close();
     this.landmarker = null;
+    this.vitpose?.close();
+    this.vitpose = null;
+    this.loadedVariant = null;
   }
 }
