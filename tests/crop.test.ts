@@ -82,6 +82,17 @@ describe("切り抜きと座標変換（4.3）", () => {
     expect(isHipDriftExceeded(crop, driftedLandmarks)).toBe(true);
   });
 
+  it("足首が欠けているコマでは切り抜き枠を急に縮小しない", () => {
+    const prevCrop: Rect = { x: 300, y: 200, width: 400, height: 400 };
+    const partial = makeFullLandmarks(500, 300, 200);
+    partial.leftAnkle = null;
+    partial.rightAnkle = null;
+    const next = computeNextCropRect(prevCrop, partial, 1920, 1080)!;
+    // 足首が取れていないのでサイズ400を維持する
+    expect(next.width).toBeCloseTo(400, 5);
+    expect(next.height).toBeCloseTo(400, 5);
+  });
+
   it("8部位すべてがそろっているかを判定する", () => {
     const full = makeFullLandmarks(500, 300, 200);
     expect(hasAllRequiredJoints(full)).toBe(true);

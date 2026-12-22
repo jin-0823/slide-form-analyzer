@@ -1,6 +1,12 @@
 import { FilesetResolver, PoseLandmarker } from "@mediapipe/tasks-vision";
 import { CONFIG, LANDMARK_INDEX } from "../config";
-import type { BodyLandmarks, JointName, LandmarkPoint, Rect } from "../types";
+import type {
+  BodyLandmarks,
+  JointName,
+  LandmarkPoint,
+  PoseModelVariant,
+  Rect,
+} from "../types";
 import {
   computeScaledSize,
   hasAllRequiredJoints,
@@ -22,6 +28,7 @@ const JOINT_ENTRIES = Object.entries(LANDMARK_INDEX) as [JointName, number][];
  */
 export class PoseDetector {
   private landmarker: PoseLandmarker | null = null;
+  private loadedVariant: PoseModelVariant | null = null;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private delegateUsed: "GPU" | "CPU" = "GPU";
@@ -40,15 +47,25 @@ export class PoseDetector {
   }
 
   /**
-   * MediaPipe の WASM とモデルを読み込む。
+   * MediaPipe の WASM と指定モデル（full / heavy）を読み込む。
    * GPU で失敗した場合は CPU に自動で切り替える。
    */
-  async init(): Promise<void> {
-    if (this.landmarker) return;
+  async init(variant: PoseModelVariant = "full"): Promise<void> {
+    if (this.landmarker && this.loadedVariant === variant) return;
+
+    if (this.landmarker) {
+      this.landmarker.close();
+      this.landmarker = null;
+      this.loadedVariant = null;
+    }
 
     const baseUrl = import.meta.env.BASE_URL;
     const wasmPath = `${baseUrl}wasm`;
-    const modelPath = `${baseUrl}models/pose_landmarker_full.task`;
+    const modelFile =
+      variant === "heavy"
+        ? "pose_landmarker_heavy.task"
+        : "pose_landmarker_full.task";
+    const modelPath = `${baseUrl}models/${modelFile}`;
 
     const vision = await FilesetResolver.forVisionTasks(wasmPath);
 
@@ -74,6 +91,7 @@ export class PoseDetector {
       });
       this.delegateUsed = "CPU";
     }
+    this.loadedVariant = variant;
   }
 
   /**

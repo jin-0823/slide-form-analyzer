@@ -1,7 +1,14 @@
 import { CONFIG } from "../config";
 import { computeNextCropRect, expandInitialRect } from "../pose/crop";
 import { PoseDetector } from "../pose/detector";
-import type { FpsOption, PoseFrame, Rect, Stage1Result } from "../types";
+import type {
+  FpsOption,
+  JointName,
+  PoseFrame,
+  PoseModelVariant,
+  Rect,
+  Stage1Result,
+} from "../types";
 import { buildFrameTimestamps, seekVideo } from "../video/frames";
 import { drawSelectionBox, drawSkeletonOverlay } from "./skeleton";
 
@@ -71,6 +78,24 @@ export function mountStage1App(root: HTMLElement): void {
                 <button id="btn-fps-15" type="button">15コマ/秒（高速）</button>
               </div>
               <p class="info-text">スマホで10秒の動画に60秒以上かかる場合は15コマ/秒にしてください。</p>
+            </div>
+
+            <div class="field">
+              <label>切り抜き倍率（体の縦の長さ × 倍率）</label>
+              <div class="btn-row">
+                <button id="btn-crop-15" type="button">1.5倍</button>
+                <button id="btn-crop-20" type="button" class="btn-active">2.0倍（標準）</button>
+                <button id="btn-crop-25" type="button">2.5倍</button>
+                <button id="btn-crop-30" type="button">3.0倍</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>検出モデル（設計書 9章の検証用）</label>
+              <div class="segmented">
+                <button id="btn-model-full" type="button" class="btn-active">full（標準）</button>
+                <button id="btn-model-heavy" type="button">heavy（高精度）</button>
+              </div>
             </div>
 
             <button id="btn-start-analysis" type="button" class="btn-primary btn-full" disabled>
@@ -193,6 +218,12 @@ export function mountStage1App(root: HTMLElement): void {
             <p id="res-meta" class="info-text"></p>
             <div id="res-low-warning" class="warn-box hidden"></div>
 
+            <div id="res-diagnostics" class="metric-box" style="margin-top: 10px;">
+              <div class="metric-label">検出結果の内訳（原因の切り分け）</div>
+              <div id="res-diag-summary" class="info-text" style="margin: 6px 0 4px 0;"></div>
+              <div id="res-diag-joints" class="info-text" style="margin: 0; font-size: 0.84rem;"></div>
+            </div>
+
             <div class="btn-row" style="margin-top: 12px;">
               <button id="btn-retry-same" type="button" class="btn-primary">範囲・囲みを変えて再分析</button>
               <button id="btn-new-video" type="button">別の動画を選ぶ</button>
@@ -221,6 +252,12 @@ export function mountStage1App(root: HTMLElement): void {
   const sliderStartSec = root.querySelector<HTMLInputElement>("#slider-start-sec")!;
   const btnFps30 = root.querySelector<HTMLButtonElement>("#btn-fps-30")!;
   const btnFps15 = root.querySelector<HTMLButtonElement>("#btn-fps-15")!;
+  const btnCrop15 = root.querySelector<HTMLButtonElement>("#btn-crop-15")!;
+  const btnCrop20 = root.querySelector<HTMLButtonElement>("#btn-crop-20")!;
+  const btnCrop25 = root.querySelector<HTMLButtonElement>("#btn-crop-25")!;
+  const btnCrop30 = root.querySelector<HTMLButtonElement>("#btn-crop-30")!;
+  const btnModelFull = root.querySelector<HTMLButtonElement>("#btn-model-full")!;
+  const btnModelHeavy = root.querySelector<HTMLButtonElement>("#btn-model-heavy")!;
   const btnStartAnalysis = root.querySelector<HTMLButtonElement>("#btn-start-analysis")!;
   const startHint = root.querySelector<HTMLElement>("#start-hint")!;
 
@@ -251,6 +288,8 @@ export function mountStage1App(root: HTMLElement): void {
   const resElapsedSub = root.querySelector<HTMLElement>("#res-elapsed-sub")!;
   const resMeta = root.querySelector<HTMLElement>("#res-meta")!;
   const resLowWarning = root.querySelector<HTMLElement>("#res-low-warning")!;
+  const resDiagSummary = root.querySelector<HTMLElement>("#res-diag-summary")!;
+  const resDiagJoints = root.querySelector<HTMLElement>("#res-diag-joints")!;
   const btnRetrySame = root.querySelector<HTMLButtonElement>("#btn-retry-same")!;
   const btnNewVideo = root.querySelector<HTMLButtonElement>("#btn-new-video")!;
 
@@ -271,6 +310,8 @@ export function mountStage1App(root: HTMLElement): void {
   let startSec = 0;
   let endSec: number = CONFIG.DEFAULT_RANGE_SEC;
   let fps: FpsOption = CONFIG.DEFAULT_FPS;
+  let cropMultiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER;
+  let modelVariant: PoseModelVariant = "full";
   let initialBox: Rect | null = null;
   let abortController: AbortController | null = null;
 
@@ -594,6 +635,30 @@ export function mountStage1App(root: HTMLElement): void {
     updateStartButton();
   });
 
+  // 切り抜き倍率の切り替え（設計書 9章の検証用）
+  function setCropMultiplier(val: number, activeBtn: HTMLButtonElement): void {
+    cropMultiplier = val;
+    for (const btn of [btnCrop15, btnCrop20, btnCrop25, btnCrop30]) {
+      btn.classList.toggle("btn-active", btn === activeBtn);
+    }
+  }
+  btnCrop15.addEventListener("click", () => setCropMultiplier(1.5, btnCrop15));
+  btnCrop20.addEventListener("click", () => setCropMultiplier(2.0, btnCrop20));
+  btnCrop25.addEventListener("click", () => setCropMultiplier(2.5, btnCrop25));
+  btnCrop30.addEventListener("click", () => setCropMultiplier(3.0, btnCrop30));
+
+  // モデル切り替え（full / heavy）
+  btnModelFull.addEventListener("click", () => {
+    modelVariant = "full";
+    btnModelFull.classList.add("btn-active");
+    btnModelHeavy.classList.remove("btn-active");
+  });
+  btnModelHeavy.addEventListener("click", () => {
+    modelVariant = "heavy";
+    btnModelHeavy.classList.add("btn-active");
+    btnModelFull.classList.remove("btn-active");
+  });
+
   // 囲み直し画面のボタン
   btnResumeAnalysis.addEventListener("click", () => {
     if (!reselectBox || !reselectResolver) return;
@@ -641,7 +706,7 @@ export function mountStage1App(root: HTMLElement): void {
     const signal = abortController.signal;
 
     try {
-      await detector.init();
+      await detector.init(modelVariant);
     } catch (err) {
       showScreen("setup");
       videoError.textContent = `モデルの読み込みに失敗しました: ${
@@ -720,7 +785,8 @@ export function mountStage1App(root: HTMLElement): void {
           currentCrop,
           outcome.landmarks,
           videoWidth,
-          videoHeight
+          videoHeight,
+          cropMultiplier
         );
         if (nextCrop) {
           currentCrop = nextCrop;
@@ -769,6 +835,8 @@ export function mountStage1App(root: HTMLElement): void {
       elapsedMs,
       cancelled,
       delegate: detector.delegate,
+      modelVariant,
+      cropMultiplier,
     };
 
     renderResultScreen(currentResult);
@@ -847,7 +915,49 @@ export function mountStage1App(root: HTMLElement): void {
       1
     )}〜${result.range.endSec.toFixed(1)}秒（${rangeDur}秒） ・ ${
       result.fps
-    }コマ/秒${result.cancelled ? " ・ 途中で終了" : ""}`;
+    }コマ/秒 ・ モデル ${result.modelVariant} ・ 切り抜き ${result.cropMultiplier}倍${
+      result.cancelled ? " ・ 途中で終了" : ""
+    }`;
+
+    // 失敗原因の内訳を集計
+    const partialFrames = result.frames.filter(
+      (f) => f.landmarks !== null && !f.hasAllRequiredJoints
+    ).length;
+    const notDetectedFrames = result.frames.filter(
+      (f) => f.landmarks === null && f.rejectReason === "notDetected"
+    ).length;
+    const hipDriftFrames = result.frames.filter(
+      (f) => f.landmarks === null && f.rejectReason === "hipDrift"
+    ).length;
+
+    resDiagSummary.textContent = `全8部位OK: ${detectedFrames} ／ 一部欠け(visibility不足): ${partialFrames} ／ 未検出: ${notDetectedFrames} ／ 別人判定: ${hipDriftFrames}`;
+
+    const jointLabels: [JointName, string][] = [
+      ["leftShoulder", "左肩"],
+      ["rightShoulder", "右肩"],
+      ["leftHip", "左腰"],
+      ["rightHip", "右腰"],
+      ["leftKnee", "左膝"],
+      ["rightKnee", "右膝"],
+      ["leftAnkle", "左足首"],
+      ["rightAnkle", "右足首"],
+    ];
+    const detectedLandmarksFrames = result.frames.filter(
+      (f) => f.landmarks !== null
+    );
+    if (detectedLandmarksFrames.length > 0) {
+      const missText = jointLabels
+        .map(([key, label]) => {
+          const miss = detectedLandmarksFrames.filter(
+            (f) => f.landmarks![key] === null
+          ).length;
+          return `${label}:${miss}`;
+        })
+        .join(" / ");
+      resDiagJoints.textContent = `部位別の欠けコマ数（検出できた${detectedLandmarksFrames.length}コマ中）: ${missText}`;
+    } else {
+      resDiagJoints.textContent = "骨格が検出されたコマがありませんでした。";
+    }
 
     if (result.detectionRate < CONFIG.MIN_DETECTION_RATE) {
       resLowWarning.textContent = `検出率が${Math.round(

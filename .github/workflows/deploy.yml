@@ -35,12 +35,16 @@ jobs:
           mkdir -p public/wasm
           cp -r node_modules/@mediapipe/tasks-vision/wasm/* public/wasm/
 
-      - name: Download pose_landmarker_full model if missing
+      - name: Download pose_landmarker models if missing
         run: |
           mkdir -p public/models
           if [ ! -f public/models/pose_landmarker_full.task ]; then
             curl -L -o public/models/pose_landmarker_full.task \
               https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task
+          fi
+          if [ ! -f public/models/pose_landmarker_heavy.task ]; then
+            curl -L -o public/models/pose_landmarker_heavy.task \
+              https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task
           fi
 
       - name: Build

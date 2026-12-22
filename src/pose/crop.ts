@@ -156,31 +156,39 @@ export function computeNextCropRect(
   prevCrop: Rect,
   landmarks: BodyLandmarks,
   videoWidth: number,
-  videoHeight: number
+  videoHeight: number,
+  bodyHeightMultiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER
 ): Rect | null {
   const hipCenter = getHipCenter(landmarks);
   if (!hipCenter) {
     return null;
   }
 
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let count = 0;
-  for (const joint of ALL_JOINTS) {
-    const pt = landmarks[joint];
-    if (pt) {
-      if (pt.y < minY) minY = pt.y;
-      if (pt.y > maxY) maxY = pt.y;
-      count++;
+  const prevSize = Math.max(prevCrop.width, prevCrop.height);
+
+  // 肩と足首が両方1点以上取れているときだけ体の縦の長さを更新する
+  // （足首が欠けたコマで胴だけの長さを使って切り抜き枠が急縮小するのを防ぐ）
+  const hasUpper =
+    landmarks.leftShoulder !== null || landmarks.rightShoulder !== null;
+  const hasLower =
+    landmarks.leftAnkle !== null || landmarks.rightAnkle !== null;
+
+  let targetSize = prevSize;
+  if (hasUpper && hasLower) {
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const joint of ALL_JOINTS) {
+      const pt = landmarks[joint];
+      if (pt) {
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    }
+    const bodyHeight = maxY - minY;
+    if (bodyHeight > 1) {
+      targetSize = bodyHeight * bodyHeightMultiplier;
     }
   }
-
-  const prevSize = Math.max(prevCrop.width, prevCrop.height);
-  const bodyHeight = count >= 2 ? maxY - minY : 0;
-  const targetSize =
-    bodyHeight > 1
-      ? bodyHeight * CONFIG.CROP_BODY_HEIGHT_MULTIPLIER
-      : prevSize;
 
   // 大きさは前の値と平均し、急に変えない
   const nextSize = (targetSize + prevSize) / 2;
