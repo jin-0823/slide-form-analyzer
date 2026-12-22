@@ -89,12 +89,17 @@ export function drawSkeletonOverlay(
   ctx: CanvasRenderingContext2D,
   landmarks: BodyLandmarks | null,
   cropRect: Rect | null,
-  options: { showCrop?: boolean; videoWidth: number; videoHeight: number }
+  options: {
+    showCrop?: boolean;
+    showLabels?: boolean;
+    videoWidth: number;
+    videoHeight: number;
+  }
 ): void {
   const scale = Math.max(options.videoWidth, options.videoHeight) / 720;
   const lineWidth = Math.max(3, Math.round(4 * scale));
   const jointRadius = Math.max(4, Math.round(5.5 * scale));
-  const fontSize = Math.max(16, Math.round(22 * scale));
+  const fontSize = Math.max(12, Math.round(14 * scale));
 
   // 切り抜き枠の描画
   if (options.showCrop && cropRect) {
@@ -181,39 +186,25 @@ export function drawSkeletonOverlay(
   drawJoint(ctx, landmarks.leftKnee, LEFT_COLOR, jointRadius);
   drawJoint(ctx, landmarks.leftAnkle, LEFT_COLOR, jointRadius);
 
-  // 「右」「左」の文字（肩・足首の近くに表示）
-  drawSideLabel(
-    ctx,
-    landmarks.rightShoulder ?? landmarks.rightHip,
-    "右",
-    RIGHT_COLOR,
-    fontSize,
-    -fontSize * 0.7
-  );
-  drawSideLabel(
-    ctx,
-    landmarks.leftShoulder ?? landmarks.leftHip,
-    "左",
-    LEFT_COLOR,
-    fontSize,
-    fontSize * 0.7
-  );
-  drawSideLabel(
-    ctx,
-    landmarks.rightAnkle,
-    "右",
-    RIGHT_COLOR,
-    Math.round(fontSize * 0.85),
-    -fontSize * 0.7
-  );
-  drawSideLabel(
-    ctx,
-    landmarks.leftAnkle,
-    "左",
-    LEFT_COLOR,
-    Math.round(fontSize * 0.85),
-    fontSize * 0.7
-  );
+  // 「右」「左」の文字（ONのときのみ、邪魔にならない小さめサイズで肩に表示）
+  if (options.showLabels) {
+    drawSideLabel(
+      ctx,
+      landmarks.rightShoulder ?? landmarks.rightHip,
+      "右",
+      RIGHT_COLOR,
+      fontSize,
+      -fontSize * 0.9
+    );
+    drawSideLabel(
+      ctx,
+      landmarks.leftShoulder ?? landmarks.leftHip,
+      "左",
+      LEFT_COLOR,
+      fontSize,
+      fontSize * 0.9
+    );
+  }
 }
 
 /**

@@ -200,6 +200,10 @@ export function mountStage1App(root: HTMLElement): void {
               <input id="chk-show-crop" type="checkbox" checked />
               切り抜き枠（緑の破線）を表示する
             </label>
+            <label class="checkbox-row">
+              <input id="chk-show-labels" type="checkbox" />
+              「右」「左」の文字を表示する
+            </label>
           </div>
 
           <div class="card">
@@ -284,6 +288,7 @@ export function mountStage1App(root: HTMLElement): void {
   const btnSpeed050 = root.querySelector<HTMLButtonElement>("#btn-speed-050")!;
   const btnSpeed100 = root.querySelector<HTMLButtonElement>("#btn-speed-100")!;
   const chkShowCrop = root.querySelector<HTMLInputElement>("#chk-show-crop")!;
+  const chkShowLabels = root.querySelector<HTMLInputElement>("#chk-show-labels")!;
 
   const resDetectionRate = root.querySelector<HTMLElement>("#res-detection-rate")!;
   const resDetectionSub = root.querySelector<HTMLElement>("#res-detection-sub")!;
@@ -820,6 +825,7 @@ export function mountStage1App(root: HTMLElement): void {
       analyzeCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
       drawSkeletonOverlay(analyzeCtx, outcome.landmarks, currentCrop, {
         showCrop: true,
+        showLabels: false,
         videoWidth,
         videoHeight,
       });
@@ -885,6 +891,7 @@ export function mountStage1App(root: HTMLElement): void {
       );
       drawSkeletonOverlay(ctx, frame.landmarks, frame.cropRect, {
         showCrop: chkShowCrop.checked,
+        showLabels: chkShowLabels.checked,
         videoWidth: currentResult.videoWidth,
         videoHeight: currentResult.videoHeight,
       });
@@ -1039,6 +1046,10 @@ export function mountStage1App(root: HTMLElement): void {
   });
 
   chkShowCrop.addEventListener("change", () => {
+    void renderResultFrame(currentFrameIndex);
+  });
+
+  chkShowLabels.addEventListener("change", () => {
     void renderResultFrame(currentFrameIndex);
   });
 
