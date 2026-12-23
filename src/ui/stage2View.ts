@@ -87,6 +87,7 @@ import {
   checkOfflineReadiness,
   deleteUnusedModelCaches,
 } from "./offlineStatus";
+import { getAppVersionInfo, initPwaUpdater } from "./pwaUpdate";
 import {
   computeZoomViewRect,
   drawSelectionBox,
@@ -192,9 +193,13 @@ function fmtNum(v: number | null | undefined, digits: number, suffix = ""): stri
  * 段階2の画面全体（4.1 入力・骨格検出・5章の全指標計算・ターン編集・左右入替・ρ指定）を管理する。
  */
 export function mountStage2App(root: HTMLElement): void {
+  const appVersion = getAppVersionInfo();
   root.innerHTML = `
     <header class="app-header">
-      <h1>滑走フォーム分析</h1>
+      <div class="app-title-wrap">
+        <h1>滑走フォーム分析</h1>
+        <span id="app-version" class="app-version">${appVersion.label}</span>
+      </div>
       <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
         <button id="btn-nav-list" type="button" style="min-height: 36px; padding: 4px 10px; font-size: 0.85rem;">
           記録一覧
@@ -207,6 +212,14 @@ export function mountStage2App(root: HTMLElement): void {
     </header>
 
     <main class="container">
+      <!-- 新しい版の更新通知 -->
+      <div id="update-bar" class="update-bar hidden" role="status" aria-live="polite">
+        <span id="update-bar-text">新しい版があります</span>
+        <button id="btn-apply-update" type="button" class="btn-primary">
+          更新する
+        </button>
+      </div>
+
       <!-- 圏外利用のステータス表示（段階4） -->
       <div id="offline-bar" class="offline-bar offline-bar-pending">
         <span id="offline-bar-text">圏外利用の準備を確認しています…</span>
@@ -1058,9 +1071,34 @@ export function mountStage2App(root: HTMLElement): void {
   });
   syncSettingsUI();
 
+  const updateBar = root.querySelector<HTMLElement>("#update-bar")!;
+  const updateBarText = root.querySelector<HTMLElement>("#update-bar-text")!;
+  const btnApplyUpdate = root.querySelector<HTMLButtonElement>("#btn-apply-update")!;
+  const pwaUpdater = initPwaUpdater((state) => {
+    updateBar.classList.toggle("hidden", !state.updateAvailable);
+    if (!state.updateAvailable) return;
+    if (state.isAnalyzing) {
+      updateBarText.textContent = "新しい版があります（分析が終わってから更新できます）";
+      btnApplyUpdate.disabled = true;
+      btnApplyUpdate.textContent = "更新する";
+    } else if (state.isUpdating) {
+      updateBarText.textContent = "新しい版に切り替えています…";
+      btnApplyUpdate.disabled = true;
+      btnApplyUpdate.textContent = "更新中…";
+    } else {
+      updateBarText.textContent = "新しい版があります";
+      btnApplyUpdate.disabled = false;
+      btnApplyUpdate.textContent = "更新する";
+    }
+  });
+  btnApplyUpdate.addEventListener("click", () => {
+    void pwaUpdater.applyUpdate();
+  });
+
   function showScreen(mode: ScreenMode): void {
     stopPlayback();
     exitRollPickMode();
+    pwaUpdater.setAnalyzing(mode === "analyzing" || mode === "reselect");
     screenList.classList.toggle("hidden", mode !== "list");
     screenCompare.classList.toggle("hidden", mode !== "compare");
     screenSetup.classList.toggle("hidden", mode !== "setup");
