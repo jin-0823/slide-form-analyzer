@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "@mediapipe/tasks-vision": "1.2.3"
+    "@mediapipe/tasks-vision": "1.2.3",
+    "idb": "^8.0.4"
   },
   "devDependencies": {
     "typescript": "^5.8.0",

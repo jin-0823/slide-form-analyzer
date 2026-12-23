@@ -1,3 +1,14 @@
+import {
+  computeBaseline,
+  evaluatePrevTaskProgress,
+  mergeSameDaySideSummary,
+  selectAdvice,
+} from "../advice/rules";
+import {
+  buildAdvicePresentation,
+  formatPrevProgressLabel,
+  metricNameJa,
+} from "../advice/texts";
 import { fixBriefLeftRightFlips } from "../analysis/flipFix";
 import { computeAllFrameMetrics, tiltDeg } from "../analysis/metrics";
 import {
@@ -25,7 +36,14 @@ import {
   expandInitialRect,
 } from "../pose/crop";
 import { PoseDetector } from "../pose/detector";
+import {
+  computeAgreementStats,
+  deleteSessionById,
+  getAllSessions,
+  saveSession,
+} from "../storage/db";
 import type {
+  Advice,
   CaptureSettings,
   CaptureType,
   Direction,
@@ -38,6 +56,7 @@ import type {
   PoseModelVariant,
   Rect,
   RollRef,
+  Session,
   Side,
   Stage2Result,
   Technique,
@@ -56,9 +75,36 @@ import {
 } from "./skeleton";
 import { runSkeletonVerificationView } from "./verifyView";
 
-type ScreenMode = "setup" | "analyzing" | "reselect" | "result" | "verify";
+type ScreenMode = "list" | "setup" | "analyzing" | "reselect" | "result" | "verify";
 
 const STORAGE_KEY_SETTINGS = "slide-form-analyzer:lastSettings:v1";
+const STORAGE_KEY_FOCUS = "slide-form-analyzer:focusMetric:v1";
+
+function loadFocusMetric(): MetricId | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_FOCUS);
+    if (
+      raw === "inner-lead" ||
+      raw === "outer-extend" ||
+      raw === "angulation" ||
+      raw === "shin"
+    ) {
+      return raw;
+    }
+    return CONFIG.DEFAULT_FOCUS_METRIC;
+  } catch {
+    return CONFIG.DEFAULT_FOCUS_METRIC;
+  }
+}
+
+function saveFocusMetric(metric: MetricId | null): void {
+  try {
+    if (metric === null) localStorage.removeItem(STORAGE_KEY_FOCUS);
+    else localStorage.setItem(STORAGE_KEY_FOCUS, metric);
+  } catch {
+    // 無視
+  }
+}
 
 interface SavedNonViewSettings {
   technique: Technique;
@@ -117,10 +163,44 @@ export function mountStage2App(root: HTMLElement): void {
   root.innerHTML = `
     <header class="app-header">
       <h1>滑走フォーム分析</h1>
-      <span class="stage-badge">段階2：指標計算とターン検出</span>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <button id="btn-nav-list" type="button" style="min-height: 36px; padding: 4px 12px; font-size: 0.85rem;">
+          記録一覧
+        </button>
+        <span class="stage-badge">段階3：アドバイスと保存</span>
+      </div>
     </header>
 
     <main class="container">
+      <!-- 0. 一覧画面（7章・6.6） -->
+      <section id="screen-list" class="hidden">
+        <div class="card">
+          <button id="btn-list-new" type="button" class="btn-primary btn-full" style="font-size: 1.08rem;">
+            ＋ 新しく分析する
+          </button>
+          <div class="field" style="margin-top: 12px; margin-bottom: 0;">
+            <label for="select-focus-metric">今の課題（設定・初期値は「なし」）</label>
+            <select id="select-focus-metric" class="focus-select">
+              <option value="">なし（1.5倍優先しない）</option>
+              <option value="inner-lead">① 内足の出方</option>
+              <option value="outer-extend">③ 外足の伸び</option>
+              <option value="angulation">④ くの字の角度</option>
+              <option value="shin">⑤ すねの角度差</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="card-agreement-stats" class="card hidden">
+          <h2>アドバイスが合っている割合（6.6・10件以上）</h2>
+          <div id="agreement-stats-table"></div>
+        </div>
+
+        <div class="card">
+          <h2>過去の記録</h2>
+          <div id="session-list" class="turn-list"></div>
+        </div>
+      </section>
+
       <!-- 1. 設定画面 -->
       <section id="screen-setup">
         <div class="layout-split">
@@ -273,8 +353,22 @@ export function mountStage2App(root: HTMLElement): void {
         </div>
       </section>
 
-      <!-- 4. 結果画面（段階2：指標・グラフ・ターン編集・左右入替・ρ指定） -->
+      <!-- 4. 結果画面（段階3：アドバイス最上部・動画・指標・ターン編集・確認2択・メモ） -->
       <section id="screen-result" class="hidden">
+        <!-- 6.5 次に意識すること（スクロールせず見える最上部に配置） -->
+        <div id="advice-hero-card" class="advice-hero">
+          <h2 id="advice-headline" class="advice-headline">--</h2>
+          <p id="advice-reason" class="advice-reason"></p>
+          <div class="btn-row" style="margin-bottom: 6px;">
+            <button id="btn-advice-jump" type="button" class="btn-primary hidden">
+              最も差が出た場面を見る
+            </button>
+          </div>
+          <p id="advice-certainty" class="advice-certainty"></p>
+          <p id="advice-prev-note" class="info-text hidden" style="margin: 4px 0 0 0;"></p>
+          <div id="advice-prev-progress" class="advice-progress-pill hidden"></div>
+        </div>
+
         <div class="layout-split">
           <!-- 左カラム：動画＋グラフ -->
           <div>
@@ -500,6 +594,20 @@ export function mountStage2App(root: HTMLElement): void {
                 <button id="btn-new-video" type="button">別の動画を選ぶ</button>
               </div>
             </div>
+
+            <!-- 6.6 当たっているかを確かめる＆メモ -->
+            <div class="card">
+              <h2>当たっているか確認・メモ（6.6）</h2>
+              <div class="segmented" style="margin-bottom: 10px;">
+                <button id="btn-agree-yes" type="button">見た目と合っている</button>
+                <button id="btn-agree-no" type="button">合っていない</button>
+              </div>
+              <div class="field" style="margin-bottom: 0;">
+                <label for="input-coach-note">先輩やコーチに言われたこと</label>
+                <textarea id="input-coach-note" class="coach-note" placeholder="メモを入力（自動保存されます）"></textarea>
+              </div>
+              <p id="session-save-status" class="info-text" style="margin-top: 6px;"></p>
+            </div>
           </div>
         </div>
       </section>
@@ -510,6 +618,25 @@ export function mountStage2App(root: HTMLElement): void {
   `;
 
   // DOM 要素
+  const btnNavList = root.querySelector<HTMLButtonElement>("#btn-nav-list")!;
+  const screenList = root.querySelector<HTMLElement>("#screen-list")!;
+  const btnListNew = root.querySelector<HTMLButtonElement>("#btn-list-new")!;
+  const selectFocusMetric = root.querySelector<HTMLSelectElement>("#select-focus-metric")!;
+  const cardAgreementStats = root.querySelector<HTMLElement>("#card-agreement-stats")!;
+  const agreementStatsTable = root.querySelector<HTMLElement>("#agreement-stats-table")!;
+  const sessionListEl = root.querySelector<HTMLElement>("#session-list")!;
+
+  const adviceHeadline = root.querySelector<HTMLElement>("#advice-headline")!;
+  const adviceReason = root.querySelector<HTMLElement>("#advice-reason")!;
+  const btnAdviceJump = root.querySelector<HTMLButtonElement>("#btn-advice-jump")!;
+  const adviceCertainty = root.querySelector<HTMLElement>("#advice-certainty")!;
+  const advicePrevNote = root.querySelector<HTMLElement>("#advice-prev-note")!;
+  const advicePrevProgress = root.querySelector<HTMLElement>("#advice-prev-progress")!;
+  const btnAgreeYes = root.querySelector<HTMLButtonElement>("#btn-agree-yes")!;
+  const btnAgreeNo = root.querySelector<HTMLButtonElement>("#btn-agree-no")!;
+  const inputCoachNote = root.querySelector<HTMLTextAreaElement>("#input-coach-note")!;
+  const sessionSaveStatus = root.querySelector<HTMLElement>("#session-save-status")!;
+
   const screenSetup = root.querySelector<HTMLElement>("#screen-setup")!;
   const screenAnalyzing = root.querySelector<HTMLElement>("#screen-analyzing")!;
   const screenReselect = root.querySelector<HTMLElement>("#screen-reselect")!;
@@ -673,6 +800,25 @@ export function mountStage2App(root: HTMLElement): void {
   let addTurnSide: Side = "left";
   let dotSize: DotSizePreset = "medium";
   let lastResultViewRect: Rect | null = null;
+  let focusMetric: MetricId | null = loadFocusMetric();
+  let cachedSessions: Session[] = [];
+  let currentAdvice: Advice = { kind: "none" };
+  let currentAgreed: boolean | null = null;
+  let currentCoachNote = "";
+  let currentCreatedAt = "";
+
+  selectFocusMetric.value = focusMetric ?? "";
+  selectFocusMetric.addEventListener("change", () => {
+    const val = selectFocusMetric.value;
+    focusMetric =
+      val === "inner-lead" ||
+      val === "outer-extend" ||
+      val === "angulation" ||
+      val === "shin"
+        ? val
+        : null;
+    saveFocusMetric(focusMetric);
+  });
 
   // カメラ傾き ρ 指定モード（下→上の2点クリック）および斜面角 θ 指定モード
   let rollPickMode = false;
@@ -764,12 +910,112 @@ export function mountStage2App(root: HTMLElement): void {
   function showScreen(mode: ScreenMode): void {
     stopPlayback();
     exitRollPickMode();
+    screenList.classList.toggle("hidden", mode !== "list");
     screenSetup.classList.toggle("hidden", mode !== "setup");
     screenAnalyzing.classList.toggle("hidden", mode !== "analyzing");
     screenReselect.classList.toggle("hidden", mode !== "reselect");
     screenResult.classList.toggle("hidden", mode !== "result");
     screenVerify.classList.toggle("hidden", mode !== "verify");
   }
+
+  async function renderSessionListScreen(): Promise<void> {
+    showScreen("list");
+    try {
+      cachedSessions = await getAllSessions();
+    } catch {
+      cachedSessions = [];
+    }
+
+    // 6.6 10件たまったらIDごとの「合っている」割合を表示
+    const agree = computeAgreementStats(cachedSessions);
+    if (agree.totalReviewed >= 10 && agree.stats.length > 0) {
+      cardAgreementStats.classList.remove("hidden");
+      agreementStatsTable.innerHTML = `
+        <table class="metrics-table">
+          <thead><tr><th>指標</th><th>合っている割合</th><th>件数</th></tr></thead>
+          <tbody>
+            ${agree.stats
+              .map(
+                (st) => `
+              <tr>
+                <td>${metricNameJa(st.metric)}</td>
+                <td class="num">${Math.round(st.rate * 100)}%</td>
+                <td class="num">${st.agreedCount} / ${st.total}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      `;
+    } else {
+      cardAgreementStats.classList.add("hidden");
+    }
+
+    if (cachedSessions.length === 0) {
+      sessionListEl.innerHTML = `<p class="info-text">まだ保存された記録はありません。「新しく分析する」から始めてください。</p>`;
+      return;
+    }
+
+    sessionListEl.innerHTML = cachedSessions
+      .map((s) => {
+        const dt = new Date(s.createdAt).toLocaleString("ja-JP", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        const pres = buildAdvicePresentation({
+          advice: s.advice,
+          technique: s.technique,
+          view: s.view,
+          summary: s.summary,
+          detectionRate: s.detectionRate,
+        });
+        const agreeTxt =
+          s.agreed === true
+            ? "合っている"
+            : s.agreed === false
+              ? "合っていない"
+              : "未確認";
+        return `
+          <div class="session-item" data-session-id="${s.id}">
+            <div class="session-item-top">
+              <strong>${dt} ・ スキー（${s.view === "side" ? "真横" : s.view === "front" ? "正面" : "後ろ"}）</strong>
+              <span class="verify-pill">${agreeTxt}</span>
+            </div>
+            <div style="font-weight: 700; color: #1e3a8a;">${pres.headline}</div>
+            <div class="info-text" style="margin: 0;">${s.videoName} ・ 検出率${Math.round(
+              s.detectionRate * 100
+            )}%${s.coachNote ? ` ・ メモ: ${s.coachNote.slice(0, 30)}` : ""}</div>
+            <div class="turn-item-actions">
+              <button type="button" data-del-session="${s.id}">削除</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  sessionListEl.addEventListener("click", async (e) => {
+    const delBtn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-del-session]"
+    );
+    if (!delBtn) return;
+    const id = delBtn.dataset.delSession;
+    if (!id) return;
+    await deleteSessionById(id);
+    await renderSessionListScreen();
+  });
+
+  btnNavList.addEventListener("click", () => {
+    void renderSessionListScreen();
+  });
+
+  btnListNew.addEventListener("click", () => {
+    selectedView = null;
+    syncSettingsUI();
+    showScreen("setup");
+  });
 
   function updateStartButton(): void {
     const ready =
@@ -1196,6 +1442,140 @@ export function mountStage2App(root: HTMLElement): void {
     }
 
     refreshResultUI();
+    void updateAdviceAndSaveSession();
+  }
+
+  async function updateAdviceAndSaveSession(): Promise<void> {
+    if (!currentResult) return;
+    const r = currentResult;
+    try {
+      cachedSessions = await getAllSessions();
+    } catch {
+      cachedSessions = [];
+    }
+
+    const modelId =
+      r.modelVariant === "vitpose"
+        ? "onnx-community/vitpose-base-simple"
+        : `mediapipe-${r.modelVariant}`;
+    const dtype = r.modelVariant === "vitpose" ? "fp32" : "float16";
+
+    const baseline = computeBaseline(
+      cachedSessions,
+      {
+        sport: r.settings.sport,
+        technique: r.settings.technique,
+        capture: r.settings.capture,
+        view: r.settings.view,
+        modelId,
+        dtype,
+      },
+      r.sessionId
+    );
+
+    const effectiveSummary =
+      r.settings.view === "side"
+        ? mergeSameDaySideSummary(
+            r.summary,
+            currentCreatedAt,
+            r.settings.sport,
+            r.settings.technique,
+            cachedSessions,
+            r.sessionId
+          )
+        : r.summary;
+
+    const prevSession = cachedSessions.find((s) => s.id !== r.sessionId) ?? null;
+    const prevAdviceMetric =
+      prevSession?.advice.kind === "fix" ? prevSession.advice.metric : null;
+
+    const mismatch = evaluateViewMismatch(r.flipFixedFrames, r.settings.view);
+
+    currentAdvice = selectAdvice({
+      summary: effectiveSummary,
+      turns: r.turns,
+      detectionRate: r.detectionRate,
+      view: r.settings.view,
+      viewMismatchWarning: mismatch.shouldWarn,
+      baseline,
+      focusMetric,
+      prevAdviceMetric,
+    });
+
+    const pres = buildAdvicePresentation({
+      advice: currentAdvice,
+      technique: r.settings.technique,
+      view: r.settings.view,
+      summary: effectiveSummary,
+      detectionRate: r.detectionRate,
+      prevAdviceMetric,
+    });
+
+    adviceHeadline.textContent = pres.headline;
+    adviceReason.textContent = pres.reason;
+    adviceCertainty.textContent = pres.certainty;
+
+    if (pres.turnIndex >= 0 && pres.turnIndex < r.turns.length) {
+      btnAdviceJump.classList.remove("hidden");
+      btnAdviceJump.dataset.turnIdx = String(pres.turnIndex);
+    } else {
+      btnAdviceJump.classList.add("hidden");
+    }
+
+    if (pres.prevUnmeasurableNote) {
+      advicePrevNote.textContent = pres.prevUnmeasurableNote;
+      advicePrevNote.classList.remove("hidden");
+    } else {
+      advicePrevNote.classList.add("hidden");
+    }
+
+    const prevProgress = evaluatePrevTaskProgress(
+      prevSession?.advice ?? null,
+      prevSession?.summary ?? null,
+      effectiveSummary
+    );
+    const progLabel = formatPrevProgressLabel(prevProgress);
+    if (progLabel && prevAdviceMetric) {
+      advicePrevProgress.textContent = `前回の課題（${metricNameJa(
+        prevAdviceMetric
+      )}）：${progLabel}`;
+      advicePrevProgress.classList.remove("hidden");
+    } else {
+      advicePrevProgress.classList.add("hidden");
+    }
+
+    // 8章 Session 形式で IndexedDB に保存
+    const session: Session = {
+      id: r.sessionId ?? crypto.randomUUID(),
+      schemaVersion: 1,
+      createdAt: currentCreatedAt || new Date().toISOString(),
+      sport: r.settings.sport,
+      technique: r.settings.technique,
+      capture: r.settings.capture,
+      view: r.settings.view,
+      direction: r.settings.direction,
+      modelId,
+      dtype,
+      videoName: r.videoName,
+      range: r.range,
+      fps: r.fps,
+      detectionRate: r.detectionRate,
+      rollRefs: r.rollRefs,
+      frames: r.frameMetrics,
+      turns: r.turns,
+      summary: r.summary,
+      advice: currentAdvice,
+      agreed: currentAgreed,
+      coachNote: currentCoachNote,
+    };
+    currentResult = { ...r, sessionId: session.id };
+
+    try {
+      await saveSession(session);
+      sessionSaveStatus.textContent = "この分析結果を端末内（IndexedDB）に保存しました。";
+    } catch {
+      sessionSaveStatus.textContent = "端末内への保存に失敗しました。";
+    }
   }
 
   // 分析実行
@@ -1384,7 +1764,15 @@ export function mountStage2App(root: HTMLElement): void {
       if (oldestIdx >= 0) runHistory.splice(oldestIdx, 1);
     }
 
+    currentCreatedAt = new Date().toISOString();
+    currentAgreed = null;
+    currentCoachNote = "";
+    inputCoachNote.value = "";
+    btnAgreeYes.classList.remove("btn-active");
+    btnAgreeNo.classList.remove("btn-active");
+
     currentResult = {
+      sessionId: crypto.randomUUID(),
       videoName,
       videoWidth,
       videoHeight,
@@ -1426,6 +1814,7 @@ export function mountStage2App(root: HTMLElement): void {
     ).toFixed(2);
 
     refreshResultUI();
+    void updateAdviceAndSaveSession();
   });
 
   btnCancelAnalysis.addEventListener("click", () => {
@@ -2473,6 +2862,35 @@ export function mountStage2App(root: HTMLElement): void {
     showScreen("setup");
     fileInput.value = "";
     fileInput.click();
+  });
+
+  btnAdviceJump.addEventListener("click", () => {
+    if (!currentResult) return;
+    const idx = parseInt(btnAdviceJump.dataset.turnIdx ?? "-1", 10);
+    if (idx < 0 || idx >= currentResult.turns.length) return;
+    stopPlayback();
+    const turn = currentResult.turns[idx];
+    const midT = (turn.startSec + turn.endSec) / 2;
+    void renderResultFrame(findNearestFrameIndex(midT));
+  });
+
+  btnAgreeYes.addEventListener("click", () => {
+    currentAgreed = true;
+    btnAgreeYes.classList.add("btn-active");
+    btnAgreeNo.classList.remove("btn-active");
+    void updateAdviceAndSaveSession();
+  });
+
+  btnAgreeNo.addEventListener("click", () => {
+    currentAgreed = false;
+    btnAgreeNo.classList.add("btn-active");
+    btnAgreeYes.classList.remove("btn-active");
+    void updateAdviceAndSaveSession();
+  });
+
+  inputCoachNote.addEventListener("change", () => {
+    currentCoachNote = inputCoachNote.value.trim();
+    void updateAdviceAndSaveSession();
   });
 
   showScreen("setup");

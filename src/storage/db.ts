@@ -1,0 +1,94 @@
+import { openDB, type IDBPDatabase } from "idb";
+import type { MetricId, Session } from "../types";
+
+const DB_NAME = "slide-form-analyzer-db";
+const DB_VERSION = 1;
+const STORE_SESSIONS = "sessions";
+
+interface AnalyzerDB {
+  sessions: {
+    key: string;
+    value: Session;
+    indexes: { "by-createdAt": string };
+  };
+}
+
+let dbPromise: Promise<IDBPDatabase<AnalyzerDB>> | null = null;
+
+function getDb(): Promise<IDBPDatabase<AnalyzerDB>> {
+  if (!dbPromise) {
+    dbPromise = openDB<AnalyzerDB>(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains(STORE_SESSIONS)) {
+          const store = db.createObjectStore(STORE_SESSIONS, { keyPath: "id" });
+          store.createIndex("by-createdAt", "createdAt");
+        }
+      },
+    });
+  }
+  return dbPromise;
+}
+
+export async function saveSession(session: Session): Promise<void> {
+  const db = await getDb();
+  await db.put(STORE_SESSIONS, session);
+}
+
+export async function getAllSessions(): Promise<Session[]> {
+  const db = await getDb();
+  const list = await db.getAll(STORE_SESSIONS);
+  return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function getSessionById(id: string): Promise<Session | undefined> {
+  const db = await getDb();
+  return db.get(STORE_SESSIONS, id);
+}
+
+export async function deleteSessionById(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete(STORE_SESSIONS, id);
+}
+
+export interface AgreementStat {
+  metric: MetricId;
+  total: number;
+  agreedCount: number;
+  rate: number;
+}
+
+/**
+ * 6.6 10件たまったら、IDごとに「合っている」の割合を一覧で見られるようにする。
+ */
+export function computeAgreementStats(sessions: Session[]): {
+  totalReviewed: number;
+  stats: AgreementStat[];
+} {
+  const reviewed = sessions.filter(
+    (s) => s.advice.kind === "fix" && s.agreed !== null
+  );
+  const byMetric = new Map<MetricId, { total: number; agreed: number }>();
+
+  for (const s of reviewed) {
+    if (s.advice.kind !== "fix") continue;
+    const cur = byMetric.get(s.advice.metric) ?? { total: 0, agreed: 0 };
+    cur.total++;
+    if (s.agreed === true) cur.agreed++;
+    byMetric.set(s.advice.metric, cur);
+  }
+
+  const order: MetricId[] = ["inner-lead", "outer-extend", "angulation", "shin"];
+  const stats: AgreementStat[] = [];
+  for (const metric of order) {
+    const entry = byMetric.get(metric);
+    if (!entry || entry.total === 0) continue;
+    stats.push({
+      metric,
+      total: entry.total,
+      agreedCount: entry.agreed,
+      rate: entry.agreed / entry.total,
+    });
+  }
+
+  return { totalReviewed: reviewed.length, stats };
+}

@@ -128,8 +128,51 @@ export interface CaptureSettings {
   direction?: Direction;
 }
 
-/** 段階2の分析結果（段階1の骨格データ＋5章の計算結果） */
+/** 8章: アドバイス結果 */
+export type Advice =
+  | {
+      kind: "fix";
+      metric: MetricId;
+      side: Side;
+      basis: "leftRight" | "baseline";
+      diff: number;
+      score: number;
+      turnIndex: number;
+    }
+  | { kind: "none" }
+  | {
+      kind: "retake";
+      reason: "lowDetection" | "fewTurns" | "viewMismatch";
+    };
+
+/** 8章: IndexedDB に保存するセッション記録 */
+export interface Session {
+  id: string;
+  schemaVersion: 1;
+  createdAt: string; // ISO 8601
+  sport: Sport;
+  technique: Technique;
+  capture: CaptureType;
+  view: ViewType;
+  direction?: Direction;
+  modelId: string;
+  dtype: string;
+  videoName: string; // 動画本体は保存しない
+  range: { startSec: number; endSec: number };
+  fps: FpsOption;
+  detectionRate: number; // 0〜1
+  rollRefs: RollRef[];
+  frames: FrameMetrics[];
+  turns: Turn[];
+  summary: MetricSummary;
+  advice: Advice;
+  agreed: boolean | null; // 見た目と合っているか
+  coachNote: string;
+}
+
+/** 段階2・3の分析結果（動画再生用の骨格データ＋5章の計算結果＋6章のアドバイス） */
 export interface Stage2Result {
+  sessionId?: string;
   videoName: string;
   videoWidth: number;
   videoHeight: number;
