@@ -102,9 +102,40 @@ export function decodeVitPoseHeatmapData(
   return keypoints;
 }
 
+export interface WebGpuCapabilities {
+  hasWebGpu: boolean;
+  hasShaderF16: boolean;
+}
+
+/**
+ * 端末の WebGPU および shader-f16（q4f16 / fp16 の WebGPU 実行に必要）の対応状況を調べる。
+ */
+export async function inspectWebGpuCapabilities(): Promise<WebGpuCapabilities> {
+  if (typeof navigator === "undefined" || !("gpu" in navigator)) {
+    return { hasWebGpu: false, hasShaderF16: false };
+  }
+  try {
+    const gpu = (navigator as unknown as {
+      gpu?: {
+        requestAdapter?: () => Promise<{
+          features?: { has?: (name: string) => boolean };
+        } | null>;
+      };
+    }).gpu;
+    const adapter = await gpu?.requestAdapter?.();
+    if (!adapter) {
+      return { hasWebGpu: false, hasShaderF16: false };
+    }
+    const hasShaderF16 = Boolean(adapter.features?.has?.("shader-f16"));
+    return { hasWebGpu: true, hasShaderF16 };
+  } catch {
+    return { hasWebGpu: false, hasShaderF16: false };
+  }
+}
+
 /**
  * Hugging Face の ViTPose（onnx-community/vitpose-base-simple）を
- * ブラウザ内（WebGPU 優先、失敗時は WASM）で実行する検出器。
+ * ブラウザ内（WebGPU 優先、shader-f16 非対応や失敗時は WASM）で実行する検出器。
  */
 export class VitPoseDetector {
   private model: PreTrainedModel | null = null;
@@ -152,9 +183,12 @@ export class VitPoseDetector {
       this.processor = await AutoImageProcessor.from_pretrained(VITPOSE_MODEL_ID);
     }
 
-    // WebGPU が使える PC では WebGPU を優先し、非対応環境は WASM にフォールバック
-    const hasWebGpu = typeof navigator !== "undefined" && "gpu" in navigator;
-    if (hasWebGpu) {
+    const caps = await inspectWebGpuCapabilities();
+    const needsF16 = dtype === "q4f16" || dtype === "fp16";
+    const canTryWebGpu = caps.hasWebGpu && (!needsF16 || caps.hasShaderF16);
+
+    let webGpuErrMsg = "";
+    if (canTryWebGpu) {
       try {
         this.model = await AutoModel.from_pretrained(VITPOSE_MODEL_ID, {
           device: "webgpu",
@@ -164,18 +198,31 @@ export class VitPoseDetector {
         this.deviceUsed = "WebGPU";
         this.dtypeUsed = dtype;
         return;
-      } catch {
-        // WebGPU 初期化に失敗した場合は WASM へフォールバック
+      } catch (err) {
+        webGpuErrMsg = err instanceof Error ? err.message : String(err);
       }
     }
 
-    this.model = await AutoModel.from_pretrained(VITPOSE_MODEL_ID, {
-      device: "wasm",
-      dtype,
-      progress_callback: progressCallback,
-    });
-    this.deviceUsed = "WASM";
-    this.dtypeUsed = dtype;
+    // WebGPU が使えない（または shader-f16 非対応・初期化失敗）場合は同じ dtype のまま WASM を試す
+    try {
+      this.model = await AutoModel.from_pretrained(VITPOSE_MODEL_ID, {
+        device: "wasm",
+        dtype,
+        progress_callback: progressCallback,
+      });
+      this.deviceUsed = "WASM";
+      this.dtypeUsed = dtype;
+    } catch (wasmErr) {
+      // 黙って別モデルや別 dtype に切り替えず、失敗理由と端末情報を明示する
+      const wasmMsg = wasmErr instanceof Error ? wasmErr.message : String(wasmErr);
+      const envInfo = `端末情報: WebGPU=${caps.hasWebGpu ? "あり" : "なし"} / shader-f16=${
+        caps.hasShaderF16 ? "あり" : "なし"
+      } / 指定dtype=${dtype}`;
+      const detail = webGpuErrMsg
+        ? `WebGPU失敗(${webGpuErrMsg}) → WASM失敗(${wasmMsg})`
+        : `WASM失敗(${wasmMsg})`;
+      throw new Error(`ViTPose (${dtype}) の読み込みに失敗しました。${detail}（${envInfo}）`);
+    }
   }
 
   async detectCanvas(
