@@ -48,6 +48,7 @@ import { PoseDetector } from "../pose/detector";
 import {
   computeAgreementStats,
   deleteSessionById,
+  findComparableSessions,
   getAllSessions,
   saveSession,
 } from "../storage/db";
@@ -87,7 +88,14 @@ import {
   runSkeletonVerificationView,
 } from "./verifyView";
 
-type ScreenMode = "list" | "setup" | "analyzing" | "reselect" | "result" | "verify";
+type ScreenMode =
+  | "list"
+  | "compare"
+  | "setup"
+  | "analyzing"
+  | "reselect"
+  | "result"
+  | "verify";
 
 const STORAGE_KEY_SETTINGS = "slide-form-analyzer:lastSettings:v1";
 const STORAGE_KEY_FOCUS = "slide-form-analyzer:focusMetric:v1";
@@ -175,11 +183,14 @@ export function mountStage2App(root: HTMLElement): void {
   root.innerHTML = `
     <header class="app-header">
       <h1>滑走フォーム分析</h1>
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <button id="btn-nav-list" type="button" style="min-height: 36px; padding: 4px 12px; font-size: 0.85rem;">
+      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+        <button id="btn-nav-list" type="button" style="min-height: 36px; padding: 4px 10px; font-size: 0.85rem;">
           記録一覧
         </button>
-        <span class="stage-badge">段階3：アドバイスと保存</span>
+        <button id="btn-nav-compare" type="button" style="min-height: 36px; padding: 4px 10px; font-size: 0.85rem;">
+          比較
+        </button>
+        <span class="stage-badge">段階4：仕上げ</span>
       </div>
     </header>
 
@@ -217,6 +228,23 @@ export function mountStage2App(root: HTMLElement): void {
         <div class="card">
           <h2>過去の記録</h2>
           <div id="session-list" class="turn-list"></div>
+        </div>
+      </section>
+
+      <!-- 0.5 比較画面（7章：同じ条件の記録を2つ選び数値を並べる） -->
+      <section id="screen-compare" class="hidden">
+        <div class="card">
+          <h2>同じ条件の記録を比較する</h2>
+          <div class="field">
+            <label for="select-compare-a">記録 A</label>
+            <select id="select-compare-a" class="focus-select"></select>
+          </div>
+          <div class="field">
+            <label for="select-compare-b">記録 B（Aと同じ条件の記録のみ表示）</label>
+            <select id="select-compare-b" class="focus-select"></select>
+          </div>
+          <p id="compare-note" class="info-text"></p>
+          <div id="compare-table-wrap" class="table-wrap"></div>
         </div>
       </section>
 
@@ -647,7 +675,13 @@ export function mountStage2App(root: HTMLElement): void {
 
   // DOM 要素
   const btnNavList = root.querySelector<HTMLButtonElement>("#btn-nav-list")!;
+  const btnNavCompare = root.querySelector<HTMLButtonElement>("#btn-nav-compare")!;
   const screenList = root.querySelector<HTMLElement>("#screen-list")!;
+  const screenCompare = root.querySelector<HTMLElement>("#screen-compare")!;
+  const selectCompareA = root.querySelector<HTMLSelectElement>("#select-compare-a")!;
+  const selectCompareB = root.querySelector<HTMLSelectElement>("#select-compare-b")!;
+  const compareNote = root.querySelector<HTMLElement>("#compare-note")!;
+  const compareTableWrap = root.querySelector<HTMLElement>("#compare-table-wrap")!;
   const btnListNew = root.querySelector<HTMLButtonElement>("#btn-list-new")!;
   const btnCopyDailyAi = root.querySelector<HTMLButtonElement>("#btn-copy-daily-ai")!;
   const dailyCopyStatus = root.querySelector<HTMLElement>("#daily-copy-status")!;
@@ -970,12 +1004,136 @@ export function mountStage2App(root: HTMLElement): void {
     stopPlayback();
     exitRollPickMode();
     screenList.classList.toggle("hidden", mode !== "list");
+    screenCompare.classList.toggle("hidden", mode !== "compare");
     screenSetup.classList.toggle("hidden", mode !== "setup");
     screenAnalyzing.classList.toggle("hidden", mode !== "analyzing");
     screenReselect.classList.toggle("hidden", mode !== "reselect");
     screenResult.classList.toggle("hidden", mode !== "result");
     screenVerify.classList.toggle("hidden", mode !== "verify");
   }
+
+  function formatSessionOptionLabel(s: Session): string {
+    const dt = new Date(s.createdAt).toLocaleString("ja-JP", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const vLbl = s.view === "side" ? "真横" : s.view === "front" ? "正面" : "後ろ";
+    return `${dt} ${vLbl} ${s.videoName}`;
+  }
+
+  function renderCompareTable(): void {
+    const a = cachedSessions.find((s) => s.id === selectCompareA.value);
+    const b = cachedSessions.find((s) => s.id === selectCompareB.value);
+    if (!a || !b) {
+      compareTableWrap.innerHTML = "";
+      return;
+    }
+    const metrics: { id: MetricId; name: string; digits: number; unit: string }[] =
+      a.view === "side"
+        ? [{ id: "inner-lead", name: "① 内足の出方", digits: 2, unit: "" }]
+        : [
+            { id: "outer-extend", name: "③ 外足の伸び", digits: 2, unit: "" },
+            { id: "angulation", name: "④ くの字の角度", digits: 1, unit: "°" },
+            { id: "shin", name: "⑤ すねの角度差", digits: 1, unit: "°" },
+          ];
+
+    const rowsHtml = metrics
+      .flatMap((m) =>
+        (["left", "right"] as Side[]).map((side) => {
+          const va = a.summary[m.id][side].value;
+          const vb = b.summary[m.id][side].value;
+          const diff =
+            va !== null && vb !== null ? vb - va : null;
+          const diffStr =
+            diff === null
+              ? "測定不可"
+              : `${diff >= 0 ? "+" : ""}${diff.toFixed(m.digits)}${m.unit}`;
+          return `
+            <tr>
+              <td>${m.name}（${side === "left" ? "左" : "右"}）</td>
+              <td class="num">${fmtNum(va, m.digits, m.unit)}</td>
+              <td class="num">${fmtNum(vb, m.digits, m.unit)}</td>
+              <td class="num">${diffStr}</td>
+            </tr>
+          `;
+        })
+      )
+      .join("");
+
+    compareTableWrap.innerHTML = `
+      <table class="metrics-table">
+        <thead>
+          <tr><th>指標（左右）</th><th>記録 A</th><th>記録 B</th><th>差 (B−A)</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>検出率</td>
+            <td class="num">${Math.round(a.detectionRate * 100)}%</td>
+            <td class="num">${Math.round(b.detectionRate * 100)}%</td>
+            <td class="num">${Math.round((b.detectionRate - a.detectionRate) * 100)}%</td>
+          </tr>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function refreshCompareBOptions(): void {
+    const a = cachedSessions.find((s) => s.id === selectCompareA.value);
+    if (!a) {
+      selectCompareB.innerHTML = "";
+      compareNote.textContent = "記録がまだありません。";
+      compareTableWrap.innerHTML = "";
+      return;
+    }
+    const peers = findComparableSessions(cachedSessions, a);
+    if (peers.length === 0) {
+      selectCompareB.innerHTML = "";
+      compareNote.textContent =
+        "記録 A と同じ条件（種目・練習内容・撮り方・向き・モデル・dtype）の記録が他にありません。";
+      compareTableWrap.innerHTML = "";
+      return;
+    }
+    compareNote.textContent = `同じ条件の記録が ${peers.length} 件あります。`;
+    selectCompareB.innerHTML = peers
+      .map(
+        (s) =>
+          `<option value="${s.id}">${formatSessionOptionLabel(s)}</option>`
+      )
+      .join("");
+    renderCompareTable();
+  }
+
+  async function renderCompareScreen(): Promise<void> {
+    showScreen("compare");
+    try {
+      cachedSessions = await getAllSessions();
+    } catch {
+      cachedSessions = [];
+    }
+    if (cachedSessions.length < 2) {
+      selectCompareA.innerHTML = "";
+      selectCompareB.innerHTML = "";
+      compareNote.textContent = "比較するには記録が 2 件以上必要です。";
+      compareTableWrap.innerHTML = "";
+      return;
+    }
+    selectCompareA.innerHTML = cachedSessions
+      .map(
+        (s) =>
+          `<option value="${s.id}">${formatSessionOptionLabel(s)}</option>`
+      )
+      .join("");
+    refreshCompareBOptions();
+  }
+
+  selectCompareA.addEventListener("change", refreshCompareBOptions);
+  selectCompareB.addEventListener("change", renderCompareTable);
+  btnNavCompare.addEventListener("click", () => {
+    void renderCompareScreen();
+  });
 
   async function renderSessionListScreen(): Promise<void> {
     showScreen("list");

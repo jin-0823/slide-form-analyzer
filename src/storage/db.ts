@@ -94,3 +94,22 @@ export function computeAgreementStats(sessions: Session[]): {
 
   return { totalReviewed: reviewed.length, stats };
 }
+
+/**
+ * 7章 比較画面用：同じ条件（種目・練習内容・撮り方・向き・モデル・dtype）の記録を抽出する。
+ */
+export function findComparableSessions(
+  sessions: Session[],
+  base: Session
+): Session[] {
+  return sessions.filter(
+    (s) =>
+      s.id !== base.id &&
+      s.sport === base.sport &&
+      s.technique === base.technique &&
+      s.capture === base.capture &&
+      s.view === base.view &&
+      s.modelId === base.modelId &&
+      s.dtype === base.dtype
+  );
+}
