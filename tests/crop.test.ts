@@ -4,6 +4,7 @@ import {
   computeNextCropState,
   computeScaledSize,
   countDetectedJoints,
+  detectInitialOrReselectFrame,
   expandCropAroundCenter,
   expandInitialRect,
   getHipCenter,
@@ -205,6 +206,46 @@ describe("切り抜きと座標変換（4.3・横3：縦4・体中心追跡）",
       crop = next.crop;
     }
     expect(crop.height).toBeCloseTo(lastFullHeight * 1.5, 4);
+  });
+
+  it("検出し直しで大きい枠を採用した次コマでも、縦の長さは lastFullHeight * 1.5 の上限まで戻る", () => {
+    const lastFullHeight = 300;
+    // 検出し直しで 1.5倍より大きい枠（例: 540 = 1.8倍）を採用した想定
+    const oversizedCrop: Rect = { x: 200, y: 100, width: 405, height: 540 };
+    const partial = makeFullLandmarks(400, 200, 180);
+    partial.rightAnkle = null;
+
+    const next = computeNextCropState({
+      prevCrop: oversizedCrop,
+      landmarks: partial,
+      prevHipCenter: getHipCenter(partial),
+      lastFullHeight,
+      multiplier: 1.8,
+    });
+    expect(next.crop.height).toBeCloseTo(lastFullHeight * 1.5, 4);
+  });
+
+  it("初回1回目で8点そろわないとき、1.5倍で再検出し、それでもそろわなければ初期枠をそのまま使う", async () => {
+    const initialCrop: Rect = { x: 350, y: 200, width: 300, height: 400 };
+    const partial = makeFullLandmarks(500, 300, 180);
+    partial.leftAnkle = null;
+
+    const calledCrops: Rect[] = [];
+    const res = await detectInitialOrReselectFrame({
+      initialCrop,
+      multiplier: 1.8,
+      detect: async (crop) => {
+        calledCrops.push(crop);
+        return { landmarks: partial, hasAllRequiredJoints: false };
+      },
+    });
+
+    expect(calledCrops).toHaveLength(2);
+    // 2回目は同じ中心で1.5倍（高さ600）
+    expect(calledCrops[1].height).toBeCloseTo(600, 4);
+    expect(res.retried).toBe(true);
+    // それでも8点そろわなかったので、囲んだ四角から作った初期枠をそのまま使う
+    expect(res.crop).toEqual(initialCrop);
   });
 
   it("別人判定：体が60度傾いただけでは別人にならない", () => {

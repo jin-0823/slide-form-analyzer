@@ -32,9 +32,9 @@ import {
 import { detectTurns } from "../analysis/turns";
 import { CONFIG } from "../config";
 import {
-  computeBodyCropRect,
   computeNextCropState,
   countDetectedJoints,
+  detectInitialOrReselectFrame,
   expandCropAroundCenter,
   expandInitialRect,
   getHipCenter,
@@ -1679,36 +1679,44 @@ export function mountStage2App(root: HTMLElement): void {
 
       // 最初のコマは prevHipCenter = null（枠中央と比較）で2回検出（4.3 (1)(6)）
       const hipRefForFrame = i === 0 ? null : prevHipCenter;
-      let outcome = await detector.detectInCrop(video, currentCrop, hipRefForFrame);
-
-      if (i === 0 && outcome.landmarks) {
-        const refined = computeBodyCropRect(outcome.landmarks, cropMultiplier);
-        if (refined) {
-          currentCrop = refined;
-          lastFullHeight = refined.height;
-          outcome = await detector.detectInCrop(video, currentCrop, null);
-        }
-      }
-
-      // 4.3 (5) 1点でも欠けたら、同じ中心で1.5倍の枠にして同じコマを1回だけ検出し直す
+      let outcome;
       let adoptedCrop = currentCrop;
-      if (!outcome.hasAllRequiredJoints) {
-        retryCount++;
-        const retryCrop = expandCropAroundCenter(
-          currentCrop,
-          CONFIG.CROP_RETRY_EXPAND_SCALE
-        );
-        const retryOutcome = await detector.detectInCrop(
-          video,
-          retryCrop,
-          hipRefForFrame
-        );
-        if (
-          countDetectedJoints(retryOutcome.landmarks) >
-          countDetectedJoints(outcome.landmarks)
-        ) {
-          outcome = retryOutcome;
-          adoptedCrop = retryCrop;
+
+      if (i === 0) {
+        const initRes = await detectInitialOrReselectFrame({
+          initialCrop: currentCrop,
+          multiplier: cropMultiplier,
+          detect: (crop) => detector.detectInCrop(video, crop, null),
+        });
+        outcome = initRes.outcome;
+        adoptedCrop = initRes.crop;
+        currentCrop = initRes.crop;
+        if (initRes.retried) retryCount++;
+        if (outcome.hasAllRequiredJoints) {
+          lastFullHeight = adoptedCrop.height;
+        }
+      } else {
+        outcome = await detector.detectInCrop(video, currentCrop, hipRefForFrame);
+
+        // 4.3 (5) 1点でも欠けたら、同じ中心で1.5倍の枠にして同じコマを1回だけ検出し直す
+        if (!outcome.hasAllRequiredJoints) {
+          retryCount++;
+          const retryCrop = expandCropAroundCenter(
+            currentCrop,
+            CONFIG.CROP_RETRY_EXPAND_SCALE
+          );
+          const retryOutcome = await detector.detectInCrop(
+            video,
+            retryCrop,
+            hipRefForFrame
+          );
+          if (
+            countDetectedJoints(retryOutcome.landmarks) >
+            countDetectedJoints(outcome.landmarks)
+          ) {
+            outcome = retryOutcome;
+            adoptedCrop = retryCrop;
+          }
         }
       }
 
@@ -1728,31 +1736,18 @@ export function mountStage2App(root: HTMLElement): void {
         lastFullHeight = currentCrop.height;
         prevHipCenter = null;
         consecutiveMisses = 0;
-        // 4.3 (1)(6) 囲み直し直後は枠中央と比較し、2回検出する
-        outcome = await detector.detectInCrop(video, currentCrop, null);
-        if (outcome.landmarks) {
-          const refined = computeBodyCropRect(outcome.landmarks, cropMultiplier);
-          if (refined) {
-            currentCrop = refined;
-            lastFullHeight = refined.height;
-            outcome = await detector.detectInCrop(video, currentCrop, null);
-          }
-        }
-        adoptedCrop = currentCrop;
-        if (!outcome.hasAllRequiredJoints) {
-          retryCount++;
-          const retryCrop = expandCropAroundCenter(
-            currentCrop,
-            CONFIG.CROP_RETRY_EXPAND_SCALE
-          );
-          const retryOutcome = await detector.detectInCrop(video, retryCrop, null);
-          if (
-            countDetectedJoints(retryOutcome.landmarks) >
-            countDetectedJoints(outcome.landmarks)
-          ) {
-            outcome = retryOutcome;
-            adoptedCrop = retryCrop;
-          }
+        // 4.3 (1)(6) 囲み直し直後も最初のコマと同じ2回検出フロー
+        const reRes = await detectInitialOrReselectFrame({
+          initialCrop: currentCrop,
+          multiplier: cropMultiplier,
+          detect: (crop) => detector.detectInCrop(video, crop, null),
+        });
+        outcome = reRes.outcome;
+        adoptedCrop = reRes.crop;
+        currentCrop = reRes.crop;
+        if (reRes.retried) retryCount++;
+        if (outcome.hasAllRequiredJoints) {
+          lastFullHeight = adoptedCrop.height;
         }
       }
 

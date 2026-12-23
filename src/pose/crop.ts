@@ -265,15 +265,70 @@ export function computeNextCropState(params: {
   }
 
   const maxH = lastFullHeight * CONFIG.CROP_MISSING_MAX_SCALE;
+  // 検出し直しで大きい枠を採用した直後も、上限（lastFullHeight * 1.5）を超えないよう上限まで戻す
   const nextH = Math.min(
     prevCrop.height * CONFIG.CROP_MISSING_EXPAND_SCALE,
     maxH
   );
 
   return {
-    crop: make3By4Rect(cx, cy, Math.max(nextH, prevCrop.height)),
+    crop: make3By4Rect(cx, cy, nextH),
     lastFullHeight,
   };
+}
+
+export interface InitialPassOutcome<T extends { landmarks: BodyLandmarks | null; hasAllRequiredJoints: boolean }> {
+  outcome: T;
+  crop: Rect;
+  retried: boolean;
+}
+
+/**
+ * 最初のコマおよび囲み直し時の2回検出フロー：
+ * - 1回目（囲みの1.5倍・3:4）で8点そろったら、見つかった体から枠を作り直して2回目を採用。
+ * - 1回目で8点そろわなければ、見つかった点だけで枠を決めず、同じ中心で1.5倍に広げて検出し直す。
+ *   それで8点そろえば体から枠を作り直して採用、そろわなければ囲んだ四角から作った枠をそのまま使う。
+ */
+export async function detectInitialOrReselectFrame<
+  T extends { landmarks: BodyLandmarks | null; hasAllRequiredJoints: boolean },
+>(params: {
+  initialCrop: Rect;
+  multiplier: number;
+  detect: (crop: Rect) => Promise<T>;
+}): Promise<InitialPassOutcome<T>> {
+  const { initialCrop, multiplier, detect } = params;
+  const first = await detect(initialCrop);
+
+  if (first.hasAllRequiredJoints && first.landmarks) {
+    const refined = computeBodyCropRect(first.landmarks, multiplier);
+    if (refined) {
+      const second = await detect(refined);
+      return { outcome: second, crop: refined, retried: false };
+    }
+    return { outcome: first, crop: initialCrop, retried: false };
+  }
+
+  // 8点そろわないときは、見つかった点だけで枠を決めず、同じ中心で1.5倍に広げて検出し直す
+  const widerCrop = expandCropAroundCenter(
+    initialCrop,
+    CONFIG.CROP_RETRY_EXPAND_SCALE
+  );
+  const retry = await detect(widerCrop);
+  if (retry.hasAllRequiredJoints && retry.landmarks) {
+    const refined = computeBodyCropRect(retry.landmarks, multiplier);
+    if (refined) {
+      const second = await detect(refined);
+      return { outcome: second, crop: refined, retried: true };
+    }
+    return { outcome: retry, crop: widerCrop, retried: true };
+  }
+
+  // それでも8点そろわなければ、囲んだ四角から作った枠（initialCrop）をそのまま使う
+  const bestOutcome =
+    countDetectedJoints(retry.landmarks) > countDetectedJoints(first.landmarks)
+      ? retry
+      : first;
+  return { outcome: bestOutcome, crop: initialCrop, retried: true };
 }
 
 /**
