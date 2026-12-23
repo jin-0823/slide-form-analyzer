@@ -1258,48 +1258,7 @@ export function mountStage2App(root: HTMLElement): void {
   btnListNew.addEventListener("click", () => {
     selectedView = null;
     syncSettingsUI();
-    async function refreshOfflineStatus(): Promise<void> {
-    const status = await checkOfflineReadiness();
-    if (status.ready) {
-      offlineBar.classList.remove("offline-bar-pending");
-      offlineBar.classList.add("offline-bar-ok");
-      offlineBarText.textContent = "圏外で使えます（アプリ本体・ViTPoseモデル・WASMを端末に保存済み）";
-      btnPrecacheModel.classList.add("hidden");
-    } else {
-      offlineBar.classList.remove("offline-bar-ok");
-      offlineBar.classList.add("offline-bar-pending");
-      const detail = !status.modelCached
-        ? "まだ圏外で使えません（ViTPoseモデルの保存に約350MBの空き容量が必要です）"
-        : "まだ圏外で使えません（ページを1回再読み込みすると完了します）";
-      offlineBarText.textContent = detail;
-      btnPrecacheModel.classList.toggle("hidden", status.modelCached);
-    }
-  }
-
-  btnPrecacheModel.addEventListener("click", async () => {
-    btnPrecacheModel.disabled = true;
-    try {
-      await detector.init("vitpose", (msg) => {
-        offlineBarText.textContent = msg;
-      });
-      await refreshOfflineStatus();
-    } catch (err) {
-      offlineBarText.textContent = `モデル保存に失敗しました: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
-    } finally {
-      btnPrecacheModel.disabled = false;
-    }
-  });
-
-  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      void refreshOfflineStatus();
-    });
-  }
-  void refreshOfflineStatus();
-
-  showScreen("setup");
+    showScreen("setup");
   });
 
   // 8章 全記録のJSON書き出し
@@ -1951,48 +1910,7 @@ export function mountStage2App(root: HTMLElement): void {
         analyzeStatus.textContent = msg;
       });
     } catch (err) {
-      async function refreshOfflineStatus(): Promise<void> {
-    const status = await checkOfflineReadiness();
-    if (status.ready) {
-      offlineBar.classList.remove("offline-bar-pending");
-      offlineBar.classList.add("offline-bar-ok");
-      offlineBarText.textContent = "圏外で使えます（アプリ本体・ViTPoseモデル・WASMを端末に保存済み）";
-      btnPrecacheModel.classList.add("hidden");
-    } else {
-      offlineBar.classList.remove("offline-bar-ok");
-      offlineBar.classList.add("offline-bar-pending");
-      const detail = !status.modelCached
-        ? "まだ圏外で使えません（ViTPoseモデルの保存に約350MBの空き容量が必要です）"
-        : "まだ圏外で使えません（ページを1回再読み込みすると完了します）";
-      offlineBarText.textContent = detail;
-      btnPrecacheModel.classList.toggle("hidden", status.modelCached);
-    }
-  }
-
-  btnPrecacheModel.addEventListener("click", async () => {
-    btnPrecacheModel.disabled = true;
-    try {
-      await detector.init("vitpose", (msg) => {
-        offlineBarText.textContent = msg;
-      });
-      await refreshOfflineStatus();
-    } catch (err) {
-      offlineBarText.textContent = `モデル保存に失敗しました: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
-    } finally {
-      btnPrecacheModel.disabled = false;
-    }
-  });
-
-  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      void refreshOfflineStatus();
-    });
-  }
-  void refreshOfflineStatus();
-
-  showScreen("setup");
+      showScreen("setup");
       videoError.textContent = `モデルの読み込みに失敗しました: ${
         err instanceof Error ? err.message : String(err)
       }`;
@@ -2163,48 +2081,7 @@ export function mountStage2App(root: HTMLElement): void {
     abortController = null;
 
     if (rawFrames.length === 0) {
-      async function refreshOfflineStatus(): Promise<void> {
-    const status = await checkOfflineReadiness();
-    if (status.ready) {
-      offlineBar.classList.remove("offline-bar-pending");
-      offlineBar.classList.add("offline-bar-ok");
-      offlineBarText.textContent = "圏外で使えます（アプリ本体・ViTPoseモデル・WASMを端末に保存済み）";
-      btnPrecacheModel.classList.add("hidden");
-    } else {
-      offlineBar.classList.remove("offline-bar-ok");
-      offlineBar.classList.add("offline-bar-pending");
-      const detail = !status.modelCached
-        ? "まだ圏外で使えません（ViTPoseモデルの保存に約350MBの空き容量が必要です）"
-        : "まだ圏外で使えません（ページを1回再読み込みすると完了します）";
-      offlineBarText.textContent = detail;
-      btnPrecacheModel.classList.toggle("hidden", status.modelCached);
-    }
-  }
-
-  btnPrecacheModel.addEventListener("click", async () => {
-    btnPrecacheModel.disabled = true;
-    try {
-      await detector.init("vitpose", (msg) => {
-        offlineBarText.textContent = msg;
-      });
-      await refreshOfflineStatus();
-    } catch (err) {
-      offlineBarText.textContent = `モデル保存に失敗しました: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
-    } finally {
-      btnPrecacheModel.disabled = false;
-    }
-  });
-
-  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      void refreshOfflineStatus();
-    });
-  }
-  void refreshOfflineStatus();
-
-  showScreen("setup");
+      showScreen("setup");
       return;
     }
 
@@ -3348,48 +3225,7 @@ export function mountStage2App(root: HTMLElement): void {
   btnRetrySame.addEventListener("click", async () => {
     selectedView = null;
     syncSettingsUI();
-    async function refreshOfflineStatus(): Promise<void> {
-    const status = await checkOfflineReadiness();
-    if (status.ready) {
-      offlineBar.classList.remove("offline-bar-pending");
-      offlineBar.classList.add("offline-bar-ok");
-      offlineBarText.textContent = "圏外で使えます（アプリ本体・ViTPoseモデル・WASMを端末に保存済み）";
-      btnPrecacheModel.classList.add("hidden");
-    } else {
-      offlineBar.classList.remove("offline-bar-ok");
-      offlineBar.classList.add("offline-bar-pending");
-      const detail = !status.modelCached
-        ? "まだ圏外で使えません（ViTPoseモデルの保存に約350MBの空き容量が必要です）"
-        : "まだ圏外で使えません（ページを1回再読み込みすると完了します）";
-      offlineBarText.textContent = detail;
-      btnPrecacheModel.classList.toggle("hidden", status.modelCached);
-    }
-  }
-
-  btnPrecacheModel.addEventListener("click", async () => {
-    btnPrecacheModel.disabled = true;
-    try {
-      await detector.init("vitpose", (msg) => {
-        offlineBarText.textContent = msg;
-      });
-      await refreshOfflineStatus();
-    } catch (err) {
-      offlineBarText.textContent = `モデル保存に失敗しました: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
-    } finally {
-      btnPrecacheModel.disabled = false;
-    }
-  });
-
-  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      void refreshOfflineStatus();
-    });
-  }
-  void refreshOfflineStatus();
-
-  showScreen("setup");
+    showScreen("setup");
     await seekVideo(video, startSec);
     drawSetupFrame();
     updateStartButton();
@@ -3398,48 +3234,7 @@ export function mountStage2App(root: HTMLElement): void {
   btnNewVideo.addEventListener("click", () => {
     selectedView = null;
     syncSettingsUI();
-    async function refreshOfflineStatus(): Promise<void> {
-    const status = await checkOfflineReadiness();
-    if (status.ready) {
-      offlineBar.classList.remove("offline-bar-pending");
-      offlineBar.classList.add("offline-bar-ok");
-      offlineBarText.textContent = "圏外で使えます（アプリ本体・ViTPoseモデル・WASMを端末に保存済み）";
-      btnPrecacheModel.classList.add("hidden");
-    } else {
-      offlineBar.classList.remove("offline-bar-ok");
-      offlineBar.classList.add("offline-bar-pending");
-      const detail = !status.modelCached
-        ? "まだ圏外で使えません（ViTPoseモデルの保存に約350MBの空き容量が必要です）"
-        : "まだ圏外で使えません（ページを1回再読み込みすると完了します）";
-      offlineBarText.textContent = detail;
-      btnPrecacheModel.classList.toggle("hidden", status.modelCached);
-    }
-  }
-
-  btnPrecacheModel.addEventListener("click", async () => {
-    btnPrecacheModel.disabled = true;
-    try {
-      await detector.init("vitpose", (msg) => {
-        offlineBarText.textContent = msg;
-      });
-      await refreshOfflineStatus();
-    } catch (err) {
-      offlineBarText.textContent = `モデル保存に失敗しました: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
-    } finally {
-      btnPrecacheModel.disabled = false;
-    }
-  });
-
-  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      void refreshOfflineStatus();
-    });
-  }
-  void refreshOfflineStatus();
-
-  showScreen("setup");
+    showScreen("setup");
     fileInput.value = "";
     fileInput.click();
   });
