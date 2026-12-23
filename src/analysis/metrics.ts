@@ -296,12 +296,81 @@ export function calcFrontBackMetricsForSide(
 }
 
 /**
+ * 5.12 ⑧ 腰に対する足のずれ（真横）
+ * 腰の前後差 = (右腰x - 左腰x) * dir / L(t)
+ * 内腰の出方 = 右ターンなら（腰の前後差）、左ターンなら -（腰の前後差）
+ * 腰に対する足のずれ = 内足の出方 - 内腰の出方
+ */
+export function calcHipGap(
+  rightHipX: number,
+  leftHipX: number,
+  legLength: number,
+  direction: Direction
+): number | null {
+  if (legLength <= 0) return null;
+  const dir = getDirectionSign(direction);
+  return ((rightHipX - leftHipX) * dir) / legLength;
+}
+
+export function calcFootVsHipOffset(
+  innerLead: number,
+  innerHipLead: number
+): number {
+  return innerLead - innerHipLead;
+}
+
+/**
+ * 5.12 ⑨ 左右の膝の差（真横） = 外足の膝の角度 - 内足の膝の角度
+ */
+export function calcKneeDiffDeg(
+  outerKneeDeg: number,
+  innerKneeDeg: number
+): number {
+  return outerKneeDeg - innerKneeDeg;
+}
+
+/**
+ * 5.12 ⑩ 前後の位置（真横）
+ * ((腰の中点x - 足首の中点x) * dir * cosθ + (腰の中点y - 足首の中点y) * sinθ) / L(t)
+ * θ = 画面の中で、進む方向に向かって斜面が下がる角度（度）。水平なら 0。
+ */
+export function calcForeAftPosition(
+  hipMid: Point2D,
+  ankleMid: Point2D,
+  legLength: number,
+  direction: Direction,
+  slopeDeg: number
+): number | null {
+  if (legLength <= 0) return null;
+  const dir = getDirectionSign(direction);
+  const rad = (slopeDeg * Math.PI) / 180;
+  const dx = (hipMid.x - ankleMid.x) * dir;
+  const dy = hipMid.y - ankleMid.y;
+  return (dx * Math.cos(rad) + dy * Math.sin(rad)) / legLength;
+}
+
+/**
+ * 5.12 ⑪ リズムのばらつき（正面・後ろ） = ターンの長さの標準偏差 / 平均
+ * 標準偏差は個数 n で割る。4ターン以上のときだけ出し、4ターン未満は null。
+ */
+export function calcRhythmCV(turnDurations: number[]): number | null {
+  if (turnDurations.length < 4) return null;
+  const n = turnDurations.length;
+  const mean = turnDurations.reduce((a, b) => a + b, 0) / n;
+  if (mean <= 0) return null;
+  const variance =
+    turnDurations.reduce((acc, d) => acc + (d - mean) ** 2, 0) / n;
+  return Math.sqrt(variance) / mean;
+}
+
+/**
  * 5章の全指標をフレームごとに計算する。
  */
 export function computeAllFrameMetrics(
   frames: PoseFrame[],
   settings: CaptureSettings,
-  rollRefs: RollRef[] = []
+  rollRefs: RollRef[] = [],
+  slopeDeg: number | null = null
 ): FrameMetrics[] {
   const isSide = settings.view === "side";
   const direction: Direction = settings.direction ?? "toRight";
@@ -314,6 +383,8 @@ export function computeAllFrameMetrics(
     const base: FrameMetrics = {
       t: frame.t,
       footGap: null,
+      hipGap: null,
+      foreAft: null,
       kneeLeft: null,
       kneeRight: null,
       legLean: null,
@@ -339,6 +410,31 @@ export function computeAllFrameMetrics(
           lm.leftAnkle.x,
           legLen,
           direction
+        );
+      }
+
+      // ⑧ 腰の前後差（表示のみ）
+      if (lm.rightHip && lm.leftHip && legLen !== null) {
+        base.hipGap = calcHipGap(lm.rightHip.x, lm.leftHip.x, legLen, direction);
+      }
+
+      // ⑩ 前後の位置（表示のみ・θ指定時のみ）
+      if (
+        slopeDeg !== null &&
+        lm.leftHip &&
+        lm.rightHip &&
+        lm.leftAnkle &&
+        lm.rightAnkle &&
+        legLen !== null
+      ) {
+        const hipMid = midpoint2D(lm.leftHip, lm.rightHip);
+        const ankleMid = midpoint2D(lm.leftAnkle, lm.rightAnkle);
+        base.foreAft = calcForeAftPosition(
+          hipMid,
+          ankleMid,
+          legLen,
+          direction,
+          slopeDeg
         );
       }
 

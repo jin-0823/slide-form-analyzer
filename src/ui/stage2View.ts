@@ -12,6 +12,7 @@ import {
 import {
   computeDetectionRate,
   populateTurnValues,
+  summarizeDisplayOnlyMetrics,
   summarizeKneeAngles,
   summarizeTurnDurations,
   summarizeTurns,
@@ -362,6 +363,32 @@ export function mountStage2App(root: HTMLElement): void {
               <div id="res-view-mismatch-warn" class="error-box hidden"></div>
               <div id="res-quality-checks" class="info-text" style="margin-top: 8px;"></div>
               <div id="res-low-warning" class="warn-box hidden"></div>
+
+              <details style="margin-top: 10px;">
+                <summary style="font-weight: 700; cursor: pointer; min-height: 36px;">
+                  詳しい数値（5.12 表示だけの指標・5.13 指導員の参考値）
+                </summary>
+                <div id="res-display-only-table" style="margin-top: 6px;"></div>
+                <div id="slope-pick-area" class="hidden" style="margin-top: 8px;">
+                  <button id="btn-toggle-slope-pick" type="button" class="btn-full">
+                    ⑩ 斜面の角度 θ を動画上で2点指定する
+                  </button>
+                  <p id="slope-deg-info" class="info-text"></p>
+                </div>
+                <div style="margin-top: 10px; font-size: 0.84rem; color: var(--text-muted);">
+                  <strong>指導員の平均。目標値ではありません</strong>（合否や色分けには使いません）
+                  <table class="metrics-table" style="font-size: 0.82rem; margin-top: 4px;">
+                    <thead>
+                      <tr><th>種目</th><th>項目</th><th>値</th><th>出典</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr><td>スキー大回り</td><td>外足の膝／内足の膝</td><td>141〜149°／116〜117°</td><td>Bon 2021</td></tr>
+                      <tr><td>スキー小回り</td><td>外足の膝／内足の膝</td><td>138〜146°／113〜116°</td><td>Bon 2021</td></tr>
+                      <tr><td>スキー</td><td>外足の伸び（③）</td><td>約1.12</td><td>上記から計算</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
             </div>
 
             <div class="card">
@@ -567,6 +594,10 @@ export function mountStage2App(root: HTMLElement): void {
   const resViewMismatchWarn = root.querySelector<HTMLElement>("#res-view-mismatch-warn")!;
   const resQualityChecks = root.querySelector<HTMLElement>("#res-quality-checks")!;
   const resLowWarning = root.querySelector<HTMLElement>("#res-low-warning")!;
+  const resDisplayOnlyTable = root.querySelector<HTMLElement>("#res-display-only-table")!;
+  const slopePickArea = root.querySelector<HTMLElement>("#slope-pick-area")!;
+  const btnToggleSlopePick = root.querySelector<HTMLButtonElement>("#btn-toggle-slope-pick")!;
+  const slopeDegInfo = root.querySelector<HTMLElement>("#slope-deg-info")!;
 
   const varianceNote = root.querySelector<HTMLElement>("#variance-note")!;
   const varianceTableWrap = root.querySelector<HTMLElement>("#variance-table-wrap")!;
@@ -643,9 +674,11 @@ export function mountStage2App(root: HTMLElement): void {
   let dotSize: DotSizePreset = "medium";
   let lastResultViewRect: Rect | null = null;
 
-  // カメラ傾き ρ 指定モード（下→上の2点クリック）
+  // カメラ傾き ρ 指定モード（下→上の2点クリック）および斜面角 θ 指定モード
   let rollPickMode = false;
   let rollBottomPt: Point2D | null = null;
+  let slopePickMode = false;
+  let slopePt1: Point2D | null = null;
   let lastChartBounds = { padLeft: 46, padRight: 14, minT: 0, maxT: 1 };
 
   // ぶれの確認用：同じ動画・範囲の分析履歴（最大3回分）
@@ -1093,9 +1126,12 @@ export function mountStage2App(root: HTMLElement): void {
     rawFrames: PoseFrame[],
     rollRefs: RollRef[],
     existingTurns: Turn[] | null,
-    reDetectTurns: boolean
+    reDetectTurns: boolean,
+    nextSlopeDeg?: number | null
   ): void {
     if (!currentResult) return;
+    const slopeDeg =
+      nextSlopeDeg !== undefined ? nextSlopeDeg : currentResult.slopeDeg;
     const flipRes = fixBriefLeftRightFlips(rawFrames, currentResult.fps);
     const smoothedFrames = cleanAndSmoothPoseFrames(
       flipRes.frames,
@@ -1104,7 +1140,8 @@ export function mountStage2App(root: HTMLElement): void {
     const frameMetrics = computeAllFrameMetrics(
       smoothedFrames,
       currentResult.settings,
-      rollRefs
+      rollRefs,
+      slopeDeg
     );
 
     let baseTurns: Turn[];
@@ -1124,6 +1161,7 @@ export function mountStage2App(root: HTMLElement): void {
     const summary = summarizeTurns(turns);
     const turnDurationSummary = summarizeTurnDurations(turns);
     const kneeSummary = summarizeKneeAngles(turns);
+    const displayOnlySummary = summarizeDisplayOnlyMetrics(turns);
     const detectionRate = computeDetectionRate(
       rawFrames,
       frameMetrics,
@@ -1141,11 +1179,13 @@ export function mountStage2App(root: HTMLElement): void {
       },
       smoothedFrames,
       rollRefs,
+      slopeDeg,
       frameMetrics,
       turns,
       summary,
       turnDurationSummary,
       kneeSummary,
+      displayOnlySummary,
       detectionRate,
     };
 
@@ -1326,6 +1366,7 @@ export function mountStage2App(root: HTMLElement): void {
     const summary = summarizeTurns(turns);
     const turnDurationSummary = summarizeTurnDurations(turns);
     const kneeSummary = summarizeKneeAngles(turns);
+    const displayOnlySummary = summarizeDisplayOnlyMetrics(turns);
     const detectionRate = computeDetectionRate(
       rawFrames,
       frameMetrics,
@@ -1359,11 +1400,13 @@ export function mountStage2App(root: HTMLElement): void {
       },
       smoothedFrames,
       rollRefs,
+      slopeDeg: null,
       frameMetrics,
       turns,
       summary,
       turnDurationSummary,
       kneeSummary,
+      displayOnlySummary,
       detectionRate,
       elapsedMs,
       cancelled,
@@ -1507,6 +1550,51 @@ export function mountStage2App(root: HTMLElement): void {
           </tbody>
         </table>
       `;
+    }
+
+    // 5.12 表示だけの指標テーブル
+    const dOnly = r.displayOnlySummary;
+    if (isSide) {
+      resDisplayOnlyTable.innerHTML = `
+        <table class="metrics-table">
+          <thead><tr><th>表示だけの指標（5.12）</th><th>左ターン</th><th>右ターン</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>⑧ 腰に対する足のずれ</td>
+              <td class="num">${fmtNum(dOnly.footVsHip.left.value, 2)}</td>
+              <td class="num">${fmtNum(dOnly.footVsHip.right.value, 2)}</td>
+            </tr>
+            <tr>
+              <td>⑨ 左右の膝の差（外膝−内膝）</td>
+              <td class="num">${fmtNum(dOnly.kneeDiff.left.value, 1, "°")}</td>
+              <td class="num">${fmtNum(dOnly.kneeDiff.right.value, 1, "°")}</td>
+            </tr>
+            <tr>
+              <td>⑩ 前後の位置（斜面補正）</td>
+              <td class="num">${fmtNum(dOnly.foreAft.left.value, 2)}</td>
+              <td class="num">${fmtNum(dOnly.foreAft.right.value, 2)}</td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+      slopePickArea.classList.remove("hidden");
+      slopeDegInfo.textContent =
+        r.slopeDeg !== null
+          ? `斜面の角度 θ = ${r.slopeDeg.toFixed(1)}°`
+          : "斜面の角度 θ 未指定（⑩は測定不可）";
+    } else {
+      resDisplayOnlyTable.innerHTML = `
+        <table class="metrics-table">
+          <thead><tr><th>表示だけの指標（5.12）</th><th>値</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>⑪ リズムのばらつき（4ターン以上）</td>
+              <td class="num">${fmtNum(dOnly.rhythmCV, 2)}</td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+      slopePickArea.classList.add("hidden");
     }
 
     // 検出率・処理時間
@@ -1821,9 +1909,13 @@ export function mountStage2App(root: HTMLElement): void {
   function exitRollPickMode(): void {
     rollPickMode = false;
     rollBottomPt = null;
+    slopePickMode = false;
+    slopePt1 = null;
     rollPickBanner.classList.add("hidden");
     btnToggleRollPick.textContent = "この時刻で垂直の基準線を指定する";
     btnToggleRollPick.classList.remove("btn-primary");
+    btnToggleSlopePick.textContent = "⑩ 斜面の角度 θ を動画上で2点指定する";
+    btnToggleSlopePick.classList.remove("btn-primary");
   }
 
   function renderRollRefList(): void {
@@ -1869,8 +1961,26 @@ export function mountStage2App(root: HTMLElement): void {
     btnToggleRollPick.classList.add("btn-primary");
   });
 
+  btnToggleSlopePick.addEventListener("click", () => {
+    if (!currentResult) return;
+    if (slopePickMode) {
+      exitRollPickMode();
+      void renderResultFrame(currentFrameIndex);
+      return;
+    }
+    stopPlayback();
+    exitRollPickMode();
+    slopePickMode = true;
+    slopePt1 = null;
+    rollPickBanner.textContent =
+      "1点目：斜面に沿った1点目をクリックしてください。";
+    rollPickBanner.classList.remove("hidden");
+    btnToggleSlopePick.textContent = "斜面角の指定をキャンセル";
+    btnToggleSlopePick.classList.add("btn-primary");
+  });
+
   resultCanvas.addEventListener("click", (e) => {
-    if (!rollPickMode || !currentResult) return;
+    if ((!rollPickMode && !slopePickMode) || !currentResult) return;
     const canvasPt = clientToCanvasCoords(resultCanvas, e.clientX, e.clientY);
     // 拡大表示中でも元動画の座標に直して傾きを計算する
     const vr = lastResultViewRect ?? {
@@ -1883,6 +1993,36 @@ export function mountStage2App(root: HTMLElement): void {
       x: vr.x + (canvasPt.x / Math.max(1, resultCanvas.width)) * vr.width,
       y: vr.y + (canvasPt.y / Math.max(1, resultCanvas.height)) * vr.height,
     };
+
+    if (slopePickMode) {
+      if (!slopePt1) {
+        slopePt1 = pt;
+        rollPickBanner.textContent =
+          "2点目：斜面に沿った2点目（進む方向側）をクリックしてください。";
+        const ctx = resultCanvas.getContext("2d")!;
+        ctx.beginPath();
+        ctx.arc(canvasPt.x, canvasPt.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = "#f59e0b";
+        ctx.fill();
+        return;
+      }
+      const dir = currentResult.settings.direction === "toLeft" ? -1 : 1;
+      const dxForward = (pt.x - slopePt1.x) * dir;
+      const dyDown = pt.y - slopePt1.y;
+      const sign = dxForward >= 0 ? 1 : -1;
+      const slopeDeg =
+        (Math.atan2(dyDown * sign, Math.abs(dxForward)) * 180) / Math.PI;
+      exitRollPickMode();
+      recomputeAnalysis(
+        currentResult.rawFrames,
+        currentResult.rollRefs,
+        currentResult.turns,
+        false,
+        slopeDeg
+      );
+      return;
+    }
+
     if (!rollBottomPt) {
       rollBottomPt = pt;
       rollPickBanner.textContent =

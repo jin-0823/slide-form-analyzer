@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   calcAngulationDeg,
   calcFootGap,
+  calcFootVsHipOffset,
+  calcForeAftPosition,
   calcFrontBackMetricsForSide,
   calcInnerLead,
   calcKneeAngleDeg,
+  calcKneeDiffDeg,
   calcLegLeanDeg,
   calcOuterExtend,
+  calcRhythmCV,
   calcShinAngleDiffDeg,
   tiltDeg,
 } from "../src/analysis/metrics";
@@ -106,6 +110,42 @@ describe("設計書 10章：計算テスト（全15項目）", () => {
 
     const leftTurn = calcShinAngleDiffDeg("left", -20, -30);
     expect(Math.abs(leftTurn - 10)).toBeLessThanOrEqual(0.1);
+  });
+
+  it("5.12 ⑧ 腰に対する足のずれ：内足の出方+0.25、内腰の出方+0.10 → +0.15", () => {
+    const val = calcFootVsHipOffset(0.25, 0.1);
+    expect(Math.abs(val - 0.15)).toBeLessThanOrEqual(0.01);
+  });
+
+  it("5.12 ⑨ 左右の膝の差：外足145度、内足117度 → 28度", () => {
+    const val = calcKneeDiffDeg(145, 117);
+    expect(Math.abs(val - 28)).toBeLessThanOrEqual(0.1);
+  });
+
+  it("5.12 ⑩ 前後の位置：θ=0 で +0.10、θ=20 で 0.00", () => {
+    const v0 = calcForeAftPosition(
+      { x: 110, y: 100 },
+      { x: 100, y: 200 },
+      100,
+      "toRight",
+      0
+    )!;
+    expect(Math.abs(v0 - 0.1)).toBeLessThanOrEqual(0.01);
+
+    const v20 = calcForeAftPosition(
+      { x: 134.2, y: 106.0 },
+      { x: 100, y: 200 },
+      100,
+      "toRight",
+      20
+    )!;
+    expect(Math.abs(v20 - 0.0)).toBeLessThanOrEqual(0.01);
+  });
+
+  it("5.12 ⑪ リズム：1.0、1.2、1.0、1.2秒 → 0.09（4ターン未満は null）", () => {
+    const cv = calcRhythmCV([1.0, 1.2, 1.0, 1.2])!;
+    expect(Math.abs(cv - 0.09)).toBeLessThanOrEqual(0.01);
+    expect(calcRhythmCV([1.0, 1.2, 1.0])).toBeNull();
   });
 
   it("カメラの傾き：全部の点を同じ中心で7度回しても③④⑤が変わらない", () => {

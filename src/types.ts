@@ -63,6 +63,10 @@ export interface FrameMetrics {
   t: number;
   /** ①の元になる足の前後差。正なら右足が前 */
   footGap: number | null;
+  /** ⑧の元になる腰の前後差（真横）。正なら右腰が前 */
+  hipGap?: number | null;
+  /** ⑩ 前後の位置（真横・斜面角θ指定時のみ） */
+  foreAft?: number | null;
   /** ② 左膝の角度（度） */
   kneeLeft: number | null;
   /** ② 右膝の角度（度） */
@@ -95,6 +99,12 @@ export interface Turn {
   /** ② ターン内の膝角度（真横のみ・左右別） */
   kneeLeft?: number;
   kneeRight?: number;
+  /** ⑧ 腰に対する足のずれ（真横・表示のみ） */
+  footVsHip?: number;
+  /** ⑨ 左右の膝の差（真横・表示のみ） */
+  kneeDiff?: number;
+  /** ⑩ 前後の位置（真横・表示のみ） */
+  foreAft?: number;
 }
 
 /** 8章: カメラの傾き ρ の基準点 */
@@ -146,6 +156,8 @@ export interface Stage2Result {
   smoothedFrames: PoseFrame[];
   /** カメラの傾き ρ の基準点リスト（空なら⑥は参考値） */
   rollRefs: RollRef[];
+  /** ⑩ 斜面の角度 θ（度・真横のみ。未指定は null） */
+  slopeDeg: number | null;
   /** 1コマごとの指標 */
   frameMetrics: FrameMetrics[];
   /** 検出・編集されたターン一覧 */
@@ -156,6 +168,17 @@ export interface Stage2Result {
   turnDurationSummary: Record<Side, { value: number | null; turns: number }>;
   /** ② 膝の角度（真横のみ・左右別中央値・度） */
   kneeSummary: Record<Side, { value: number | null; turns: number }>;
+  /** 5.12 表示だけの指標の集計 */
+  displayOnlySummary: {
+    /** ⑧ 腰に対する足のずれ（真横・左右別） */
+    footVsHip: Record<Side, { value: number | null; turns: number }>;
+    /** ⑨ 左右の膝の差（真横・左右別） */
+    kneeDiff: Record<Side, { value: number | null; turns: number }>;
+    /** ⑩ 前後の位置（真横・左右別） */
+    foreAft: Record<Side, { value: number | null; turns: number }>;
+    /** ⑪ リズムのばらつき（正面・後ろ、4ターン以上のみ） */
+    rhythmCV: number | null;
+  };
   /** 必要な8部位がそろったコマ数 / 分析したコマ数（0〜1）。5.3の条件で除いたコマは失敗に数えない */
   detectionRate: number;
   /** 処理にかかった時間（ミリ秒） */

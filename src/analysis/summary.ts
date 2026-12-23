@@ -8,7 +8,13 @@ import type {
   Side,
   Turn,
 } from "../types";
-import { calcFrontBackMetricsForSide, calcInnerLead } from "./metrics";
+import {
+  calcFootVsHipOffset,
+  calcFrontBackMetricsForSide,
+  calcInnerLead,
+  calcKneeDiffDeg,
+  calcRhythmCV,
+} from "./metrics";
 import { median } from "./smooth";
 
 const ALL_METRICS: MetricId[] = [
@@ -37,6 +43,9 @@ export function populateTurnValues(
     const values: Partial<Record<MetricId, number>> = {};
     let kneeLeft: number | undefined;
     let kneeRight: number | undefined;
+    let footVsHip: number | undefined;
+    let kneeDiff: number | undefined;
+    let foreAft: number | undefined;
 
     if (!turn.measurable) {
       return {
@@ -45,22 +54,42 @@ export function populateTurnValues(
         values,
         kneeLeft,
         kneeRight,
+        footVsHip,
+        kneeDiff,
+        foreAft,
       };
     }
 
     if (isSide) {
-      // ①② はターン区間全体の中央値
+      // ①② および 5.12 ⑧⑨⑩ はターン区間全体の中央値
       const innerLeadVals: number[] = [];
       const kneeLeftVals: number[] = [];
       const kneeRightVals: number[] = [];
+      const footVsHipVals: number[] = [];
+      const kneeDiffVals: number[] = [];
+      const foreAftVals: number[] = [];
 
       for (const fm of frameMetrics) {
         if (fm.t < turn.startSec - 1e-9 || fm.t > turn.endSec + 1e-9) continue;
         if (fm.footGap !== null) {
-          innerLeadVals.push(calcInnerLead(fm.footGap, turn.side));
+          const innerLead = calcInnerLead(fm.footGap, turn.side);
+          innerLeadVals.push(innerLead);
+          if (fm.hipGap !== null && fm.hipGap !== undefined) {
+            const innerHip = calcInnerLead(fm.hipGap, turn.side);
+            footVsHipVals.push(calcFootVsHipOffset(innerLead, innerHip));
+          }
         }
         if (fm.kneeLeft !== null) kneeLeftVals.push(fm.kneeLeft);
         if (fm.kneeRight !== null) kneeRightVals.push(fm.kneeRight);
+        if (fm.kneeLeft !== null && fm.kneeRight !== null) {
+          // 右ターンの外足は左、左ターンの外足は右
+          const outerKnee = turn.side === "right" ? fm.kneeLeft : fm.kneeRight;
+          const innerKnee = turn.side === "right" ? fm.kneeRight : fm.kneeLeft;
+          kneeDiffVals.push(calcKneeDiffDeg(outerKnee, innerKnee));
+        }
+        if (fm.foreAft !== null && fm.foreAft !== undefined) {
+          foreAftVals.push(fm.foreAft);
+        }
       }
 
       if (innerLeadVals.length >= CONFIG.TURN_MIN_VALID_FRAMES) {
@@ -71,6 +100,15 @@ export function populateTurnValues(
       }
       if (kneeRightVals.length >= CONFIG.TURN_MIN_VALID_FRAMES) {
         kneeRight = median(kneeRightVals) ?? undefined;
+      }
+      if (footVsHipVals.length >= CONFIG.TURN_MIN_VALID_FRAMES) {
+        footVsHip = median(footVsHipVals) ?? undefined;
+      }
+      if (kneeDiffVals.length >= CONFIG.TURN_MIN_VALID_FRAMES) {
+        kneeDiff = median(kneeDiffVals) ?? undefined;
+      }
+      if (foreAftVals.length >= CONFIG.TURN_MIN_VALID_FRAMES) {
+        foreAft = median(foreAftVals) ?? undefined;
       }
     } else {
       // ③④⑤ はターンの真ん中 40%（長さの 30〜70%）の中央値
@@ -112,6 +150,9 @@ export function populateTurnValues(
       values,
       kneeLeft,
       kneeRight,
+      footVsHip,
+      kneeDiff,
+      foreAft,
     };
   });
 }
@@ -187,6 +228,44 @@ export function summarizeKneeAngles(
   return {
     left: { value: median(leftKneeVals), turns: leftKneeVals.length },
     right: { value: median(rightKneeVals), turns: rightKneeVals.length },
+  };
+}
+
+/**
+ * 5.12 表示だけの指標（⑧⑨⑩⑪）を集計する。
+ */
+export function summarizeDisplayOnlyMetrics(turns: Turn[]): {
+  footVsHip: Record<Side, { value: number | null; turns: number }>;
+  kneeDiff: Record<Side, { value: number | null; turns: number }>;
+  foreAft: Record<Side, { value: number | null; turns: number }>;
+  rhythmCV: number | null;
+} {
+  const aggSide = (getter: (t: Turn) => number | undefined) => {
+    const left: number[] = [];
+    const right: number[] = [];
+    for (const t of turns) {
+      if (!t.measurable) continue;
+      const v = getter(t);
+      if (v === undefined || !Number.isFinite(v)) continue;
+      if (t.side === "left") left.push(v);
+      else right.push(v);
+    }
+    return {
+      left: { value: median(left), turns: left.length },
+      right: { value: median(right), turns: right.length },
+    };
+  };
+
+  const durations = turns
+    .filter((t) => t.measurable)
+    .map((t) => t.durationSec ?? t.endSec - t.startSec)
+    .filter((d) => d > 0);
+
+  return {
+    footVsHip: aggSide((t) => t.footVsHip),
+    kneeDiff: aggSide((t) => t.kneeDiff),
+    foreAft: aggSide((t) => t.foreAft),
+    rhythmCV: calcRhythmCV(durations),
   };
 }
 
