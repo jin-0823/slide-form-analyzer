@@ -43,6 +43,7 @@ import {
   expandCropAroundCenter,
   expandInitialRect,
   getHipCenter,
+  type StrangerCheckContext,
 } from "../pose/crop";
 import { PoseDetector } from "../pose/detector";
 import type { VitPoseDtype } from "../pose/vitpose";
@@ -59,6 +60,7 @@ import {
 } from "../storage/db";
 import type {
   Advice,
+  BodyLandmarks,
   CaptureSettings,
   CaptureType,
   Direction,
@@ -672,6 +674,7 @@ export function mountStage2App(root: HTMLElement): void {
               </div>
               <p id="res-meta" class="info-text"></p>
               <div id="res-diag-summary" class="info-text" style="font-size: 0.84rem;"></div>
+              <div id="res-stranger-ranges" class="turn-item-actions" style="margin-top: 4px;"></div>
               <div id="res-diag-joints" class="info-text" style="font-size: 0.82rem;"></div>
 
               <div class="btn-row" style="margin-top: 12px;">
@@ -881,6 +884,7 @@ export function mountStage2App(root: HTMLElement): void {
   const resElapsedSub = root.querySelector<HTMLElement>("#res-elapsed-sub")!;
   const resMeta = root.querySelector<HTMLElement>("#res-meta")!;
   const resDiagSummary = root.querySelector<HTMLElement>("#res-diag-summary")!;
+  const resStrangerRanges = root.querySelector<HTMLElement>("#res-stranger-ranges")!;
   const resDiagJoints = root.querySelector<HTMLElement>("#res-diag-joints")!;
   const btnOpenVerify = root.querySelector<HTMLButtonElement>("#btn-open-verify")!;
   const btnOpenMobileCompare = root.querySelector<HTMLButtonElement>("#btn-open-mobile-compare")!;
@@ -1951,6 +1955,7 @@ export function mountStage2App(root: HTMLElement): void {
     let currentCrop = expandInitialRect(initialBox, videoWidth, videoHeight);
     let lastFullHeight = currentCrop.height;
     let prevHipCenter: Point2D | null = null;
+    let lastFullLandmarks: BodyLandmarks | null = null;
     let consecutiveMisses = 0;
     let detectedCount = 0;
     let retryCount = 0;
@@ -1979,8 +1984,12 @@ export function mountStage2App(root: HTMLElement): void {
         throw err;
       }
 
-      // 最初のコマは prevHipCenter = null（枠中央と比較）で2回検出（4.3 (1)(6)）
-      const hipRefForFrame = i === 0 ? null : prevHipCenter;
+      // 最初のコマは枠中央と比較（4.3 (1)(6)）。それ以降は直前腰＋最終8点コマ＋連続欠損数で判定
+      const strangerCtx: StrangerCheckContext = {
+        prevHipCenter: i === 0 ? null : prevHipCenter,
+        lastFullLandmarks,
+        consecutiveMisses,
+      };
       let outcome;
       let adoptedCrop = currentCrop;
 
@@ -1998,7 +2007,7 @@ export function mountStage2App(root: HTMLElement): void {
           lastFullHeight = adoptedCrop.height;
         }
       } else {
-        outcome = await detector.detectInCrop(video, currentCrop, hipRefForFrame);
+        outcome = await detector.detectInCrop(video, currentCrop, strangerCtx);
 
         // 4.3 (5) 1点でも欠けたら、同じ中心で1.5倍の枠にして同じコマを1回だけ検出し直す
         if (!outcome.hasAllRequiredJoints) {
@@ -2010,7 +2019,7 @@ export function mountStage2App(root: HTMLElement): void {
           const retryOutcome = await detector.detectInCrop(
             video,
             retryCrop,
-            hipRefForFrame
+            strangerCtx
           );
           if (
             countDetectedJoints(retryOutcome.landmarks) >
@@ -2037,6 +2046,7 @@ export function mountStage2App(root: HTMLElement): void {
         currentCrop = expandInitialRect(newBox, videoWidth, videoHeight);
         lastFullHeight = currentCrop.height;
         prevHipCenter = null;
+        lastFullLandmarks = null;
         consecutiveMisses = 0;
         // 4.3 (1)(6) 囲み直し直後も最初のコマと同じ2回検出フロー
         const reRes = await detectInitialOrReselectFrame({
@@ -2063,6 +2073,7 @@ export function mountStage2App(root: HTMLElement): void {
         landmarks: outcome.landmarks,
         cropRect: { ...adoptedCrop },
         hasAllRequiredJoints: outcome.hasAllRequiredJoints,
+        keptAsShake: outcome.keptAsShake,
         rejectReason: outcome.rejectReason,
       });
 
@@ -2081,6 +2092,9 @@ export function mountStage2App(root: HTMLElement): void {
         const curHip = getHipCenter(outcome.landmarks);
         if (curHip) {
           prevHipCenter = curHip;
+        }
+        if (outcome.hasAllRequiredJoints) {
+          lastFullLandmarks = outcome.landmarks;
         }
       }
 
@@ -2414,7 +2428,36 @@ export function mountStage2App(root: HTMLElement): void {
     const hipDriftFrames = r.rawFrames.filter(
       (f) => f.landmarks === null && f.rejectReason === "hipDrift"
     ).length;
-    resDiagSummary.textContent = `内訳: 全8部位OK ${detectedFrames} ／ 一部欠け ${partialFrames} ／ 未検出 ${notDetectedFrames} ／ 別人判定 ${hipDriftFrames} ／ 検出し直し ${r.retryCount}コマ`;
+    const shakeKeptFrames = r.rawFrames.filter((f) => f.keptAsShake).length;
+    resDiagSummary.textContent = `内訳: 全8部位OK ${detectedFrames} ／ 一部欠け ${partialFrames} ／ 未検出 ${notDetectedFrames} ／ 別人判定 ${hipDriftFrames} ／ 揺れと判断して残した ${shakeKeptFrames}コマ ／ 検出し直し ${r.retryCount}コマ`;
+
+    // 別人と判定した時刻の範囲をまとめ、クリックでその場面に移れるボタンを出す
+    const strangerRanges: { startSec: number; endSec: number; count: number }[] = [];
+    for (const f of r.rawFrames) {
+      if (f.landmarks === null && f.rejectReason === "hipDrift") {
+        const prev = strangerRanges[strangerRanges.length - 1];
+        if (prev && f.t - prev.endSec <= 1.5 / r.fps + 1e-6) {
+          prev.endSec = f.t;
+          prev.count++;
+        } else {
+          strangerRanges.push({ startSec: f.t, endSec: f.t, count: 1 });
+        }
+      }
+    }
+    if (strangerRanges.length === 0) {
+      resStrangerRanges.innerHTML = "";
+    } else {
+      resStrangerRanges.innerHTML =
+        `<span class="info-text" style="margin: 0;">別人判定の場面：</span>` +
+        strangerRanges
+          .map(
+            (sr) =>
+              `<button type="button" data-jump-sec="${sr.startSec}">${sr.startSec.toFixed(
+                1
+              )}〜${sr.endSec.toFixed(1)}秒（${sr.count}コマ）</button>`
+          )
+          .join("");
+    }
 
     const jointLabels: [JointName, string][] = [
       ["leftShoulder", "左肩"],
@@ -2821,6 +2864,17 @@ export function mountStage2App(root: HTMLElement): void {
     );
     exitRollPickMode();
     recomputeAnalysis(currentResult.rawFrames, updated, null, true);
+  });
+
+  resStrangerRanges.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-jump-sec]"
+    );
+    if (!btn || !currentResult) return;
+    const sec = parseFloat(btn.dataset.jumpSec ?? "0");
+    if (!Number.isFinite(sec)) return;
+    stopPlayback();
+    void renderResultFrame(findNearestFrameIndex(sec));
   });
 
   // 疑い区間の時刻を手動入替欄にセットし、開始時刻へ移動する

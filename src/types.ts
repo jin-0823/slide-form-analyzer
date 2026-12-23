@@ -54,6 +54,8 @@ export interface PoseFrame {
   cropRect: Rect;
   /** 必要な8部位がすべてそろっているか */
   hasAllRequiredJoints: boolean;
+  /** 胴の長さ以上ずれたが、揺れと判断して本人として残したコマか */
+  keptAsShake?: boolean;
   /** 検出できなかった理由 */
   rejectReason?: "notDetected" | "hipDrift";
 }

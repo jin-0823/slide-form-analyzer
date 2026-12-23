@@ -26,8 +26,20 @@ export const CONFIG = {
   CROP_MISSING_MAX_SCALE: 1.5,
   /** 1点でも欠けたコマで同コマを1回だけ検出し直すときの枠拡大倍率 */
   CROP_RETRY_EXPAND_SCALE: 1.5,
-  /** 【仮】腰の中心が直前（初回・囲み直し直後は枠中央）からこの倍率 × 胴の長さ以上ずれたら別人とみなして null にする */
+  /** 【仮】腰の中心が直前（初回・囲み直し直後は枠中央）からこの倍率 × 胴の長さ以上ずれたら詳細判定を行う */
   HIP_DRIFT_TORSO_RATIO: 1.0,
+  /** 【仮】別人判定(a) 胴の長さの比の下限・上限 */
+  STRANGER_TORSO_RATIO_MIN: 0.7,
+  STRANGER_TORSO_RATIO_MAX: 1.4,
+  /** 【仮】別人判定(b) 腰のずれ上限 = (BASE + PER_MISS × 連続欠損コマ数) × 胴の長さ */
+  STRANGER_MAX_DRIFT_BASE: 2.5,
+  STRANGER_MAX_DRIFT_PER_MISS: 0.5,
+  /** 【仮】別人判定(c) 姿勢の差上限 = min(MAX, BASE + PER_MISS × 連続欠損コマ数) */
+  STRANGER_POSE_DIFF_BASE: 0.2,
+  STRANGER_POSE_DIFF_PER_MISS: 0.02,
+  STRANGER_POSE_DIFF_MAX: 0.35,
+  /** 【仮】別人判定(c) 姿勢比較に必要な最小共通点数 */
+  STRANGER_MIN_COMMON_JOINTS: 6,
   /** 連続して検出できなかったときに囲み直しを求めるコマ数 */
   MAX_CONSECUTIVE_MISSES: 10,
 

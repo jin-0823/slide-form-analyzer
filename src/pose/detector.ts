@@ -4,16 +4,16 @@ import type {
   BodyLandmarks,
   JointName,
   LandmarkPoint,
-  Point2D,
   PoseModelVariant,
   Rect,
 } from "../types";
 import {
   computeScaledSize,
   drawPaddedCropToCanvas,
+  evaluateStrangerCheck,
   hasAllRequiredJoints,
-  isHipDriftExceeded,
   mapCropNormalizedToVideoPixel,
+  type StrangerCheckContext,
 } from "./crop";
 import { VitPoseDetector, type VitPoseDtype } from "./vitpose";
 
@@ -22,6 +22,8 @@ export interface DetectionOutcome {
   hasAllRequiredJoints: boolean;
   /** 8部位それぞれの生スコア（0.5未満も集計用に保持、ポーズ未検出時は null） */
   rawScores: Record<JointName, number | null>;
+  /** 胴の長さ以上ずれたが、揺れと判断して残したコマか */
+  keptAsShake?: boolean;
   rejectReason?: "notDetected" | "hipDrift";
 }
 
@@ -149,7 +151,7 @@ export class PoseDetector {
   async detectInCrop(
     video: HTMLVideoElement,
     crop: Rect,
-    prevHipCenter?: Point2D | null
+    strangerCtx?: StrangerCheckContext | null
   ): Promise<DetectionOutcome> {
     const scaled = computeScaledSize(
       crop.width,
@@ -177,7 +179,7 @@ export class PoseDetector {
       if (!this.vitpose) {
         throw new Error("VitPoseDetector が初期化されていません");
       }
-      return this.vitpose.detectCanvas(this.canvas, crop, prevHipCenter);
+      return this.vitpose.detectCanvas(this.canvas, crop, strangerCtx);
     }
 
     if (!this.landmarker) {
@@ -215,8 +217,9 @@ export class PoseDetector {
       }
     }
 
-    // 4.3 (6) 直前の腰の位置（初回・囲み直し直後は枠中央）から胴の長さ以上ずれていたら別人判定
-    if (isHipDriftExceeded(crop, body, prevHipCenter)) {
+    // 4.3 (6) 位置だけで別人と決めず、胴の長さ比・ずれ上限・姿勢差で判定する（ViTPose と共通）
+    const stranger = evaluateStrangerCheck(crop, body, strangerCtx);
+    if (stranger.isStranger) {
       return {
         landmarks: null,
         hasAllRequiredJoints: false,
@@ -229,6 +232,7 @@ export class PoseDetector {
       landmarks: body,
       hasAllRequiredJoints: hasAllRequiredJoints(body),
       rawScores,
+      keptAsShake: stranger.keptAsShake,
     };
   }
 

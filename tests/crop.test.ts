@@ -5,6 +5,7 @@ import {
   computeScaledSize,
   countDetectedJoints,
   detectInitialOrReselectFrame,
+  evaluateStrangerCheck,
   expandCropAroundCenter,
   expandInitialRect,
   getHipCenter,
@@ -254,11 +255,92 @@ describe("切り抜きと座標変換（4.3・横3：縦4・体中心追跡）",
     const crop = computeBodyCropRect(prevBody, 1.8)!;
     const prevHip = getHipCenter(prevBody);
 
-    expect(isHipDriftExceeded(crop, curBody, prevHip)).toBe(false);
+    expect(isHipDriftExceeded(crop, curBody, prevHip, prevBody, 0)).toBe(false);
 
-    // 大きく離れた別の人（腰が胴の長さ=60px以上離れた位置）は別人になる
-    const otherPerson = makeLeaningSkier(620, 400, 0);
-    expect(isHipDriftExceeded(crop, otherPerson, prevHip)).toBe(true);
+    // 大きく離れた別の人（胴の長さ=60px×3倍=180px離れた位置）は別人になる
+    const otherPerson = makeLeaningSkier(680, 400, 0);
+    expect(isHipDriftExceeded(crop, otherPerson, prevHip, prevBody, 0)).toBe(true);
+  });
+
+  it("別人判定：胴60・脚100の骨格で画面全体が 65px, 90px, -90px, 130px ずれても本人として続けて検出できる", () => {
+    let hipX = 500;
+    const hipY = 400;
+    let lastFull = makeLeaningSkier(hipX, hipY, 15);
+    let prevHip = getHipCenter(lastFull);
+    let crop = computeBodyCropRect(lastFull, 1.8)!;
+
+    const shifts = [65, 90, -90, 130];
+    for (let i = 0; i < shifts.length; i++) {
+      hipX += shifts[i];
+      // わずかに動きつつ画面全体が大きく揺れたケース
+      const cur = makeLeaningSkier(hipX, hipY, 15 + (i + 1) * 1.5);
+      const res = evaluateStrangerCheck(crop, cur, {
+        prevHipCenter: prevHip,
+        lastFullLandmarks: lastFull,
+        consecutiveMisses: 0,
+      });
+      expect(res.isStranger).toBe(false);
+      expect(res.keptAsShake).toBe(true);
+      prevHip = getHipCenter(cur);
+      lastFull = cur;
+      crop = computeBodyCropRect(cur, 1.8)!;
+    }
+  });
+
+  it("別人判定：胴の長さが半分の人に切り替わったら別人になる", () => {
+    const ref = makeLeaningSkier(500, 400, 0); // 胴60
+    const crop = computeBodyCropRect(ref, 1.8)!;
+    const prevHip = getHipCenter(ref);
+
+    // 胴の長さが半分（30px）の別の人が 70px 離れた位置に現れる
+    const halfTorsoPerson: BodyLandmarks = {
+      leftShoulder: { x: 563, y: 370, visibility: 0.95 },
+      rightShoulder: { x: 577, y: 370, visibility: 0.95 },
+      leftHip: { x: 565, y: 400, visibility: 0.95 },
+      rightHip: { x: 575, y: 400, visibility: 0.95 },
+      leftKnee: { x: 565, y: 425, visibility: 0.95 },
+      rightKnee: { x: 575, y: 425, visibility: 0.95 },
+      leftAnkle: { x: 565, y: 450, visibility: 0.95 },
+      rightAnkle: { x: 575, y: 450, visibility: 0.95 },
+    };
+
+    const res = evaluateStrangerCheck(crop, halfTorsoPerson, {
+      prevHipCenter: prevHip,
+      lastFullLandmarks: ref,
+      consecutiveMisses: 0,
+    });
+    expect(res.isStranger).toBe(true);
+  });
+
+  it("別人判定：45度傾いて滑っている途中でまっすぐ立つ人に胴1.5倍の距離で切り替わったら別人になる", () => {
+    const leaning45 = makeLeaningSkier(500, 400, 45);
+    const crop = computeBodyCropRect(leaning45, 1.8)!;
+    const prevHip = getHipCenter(leaning45);
+
+    // まっすぐ立つ人（0度）が胴の長さ(60)の1.5倍 = 90px 離れた位置に現れる
+    const uprightStranger = makeLeaningSkier(590, 400, 0);
+    const res = evaluateStrangerCheck(crop, uprightStranger, {
+      prevHipCenter: prevHip,
+      lastFullLandmarks: leaning45,
+      consecutiveMisses: 0,
+    });
+    expect(res.isStranger).toBe(true);
+  });
+
+  it("別人判定：ずれが胴の長さ未満なら今までと同じく本人（keptAsShake=false）になる", () => {
+    const ref = makeLeaningSkier(500, 400, 45);
+    const crop = computeBodyCropRect(ref, 1.8)!;
+    const prevHip = getHipCenter(ref);
+
+    // ずれ 50px（胴の長さ 60px 未満）
+    const near = makeLeaningSkier(550, 400, 0);
+    const res = evaluateStrangerCheck(crop, near, {
+      prevHipCenter: prevHip,
+      lastFullLandmarks: ref,
+      consecutiveMisses: 0,
+    });
+    expect(res.isStranger).toBe(false);
+    expect(res.keptAsShake).toBe(false);
   });
 
   it("長い辺が640pxになるようにリサイズする・1.5倍再検出枠も3:4を保つ", () => {

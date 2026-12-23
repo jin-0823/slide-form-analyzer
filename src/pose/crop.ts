@@ -136,32 +136,166 @@ export function hasAllRequiredJoints(landmarks: BodyLandmarks): boolean {
   return ALL_JOINTS.every((joint) => landmarks[joint] !== null);
 }
 
+export interface StrangerCheckContext {
+  /** 直前に検出できた腰の位置（初回・囲み直し直後は null → 枠中央と比較） */
+  prevHipCenter: Point2D | null;
+  /** 最後に8点そろったコマの骨格（初回・囲み直し直後は null） */
+  lastFullLandmarks: BodyLandmarks | null;
+  /** 続けて捨てた・見失ったコマ数 */
+  consecutiveMisses: number;
+}
+
+export interface StrangerCheckResult {
+  isStranger: boolean;
+  /** 胴の長さ以上ずれたが、3条件を満たして揺れと判断して残したか */
+  keptAsShake: boolean;
+}
+
 /**
- * 4.3 (6) 別人の判定（腰のずれ）：
- * 直前に検出できた腰の位置（prevHipCenter）と比べて胴の長さ以上ずれたら true【仮】。
- * 最初のコマと囲み直しの直後（prevHipCenter が null/undefined）だけは枠の中央と比べる。
+ * 2つの骨格間の「姿勢の差」を計算する。
+ * 各点を「腰の中心からの位置 ÷ 胴の長さ」に直し、両方にある同じ点どうしの距離を平均する。
+ * 両方にある点が 6 点未満、または胴の長さが計算できない場合は null。
+ */
+export function computePoseDifference(
+  cur: BodyLandmarks,
+  ref: BodyLandmarks
+): number | null {
+  const curHip = getHipCenter(cur);
+  const curSh = getShoulderCenter(cur);
+  const refHip = getHipCenter(ref);
+  const refSh = getShoulderCenter(ref);
+  if (!curHip || !curSh || !refHip || !refSh) return null;
+
+  const curTorso = distance2D(curSh, curHip);
+  const refTorso = distance2D(refSh, refHip);
+  if (curTorso <= 1e-6 || refTorso <= 1e-6) return null;
+
+  let sum = 0;
+  let common = 0;
+  for (const joint of ALL_JOINTS) {
+    const cp = cur[joint];
+    const rp = ref[joint];
+    if (!cp || !rp) continue;
+    const cnx = (cp.x - curHip.x) / curTorso;
+    const cny = (cp.y - curHip.y) / curTorso;
+    const rnx = (rp.x - refHip.x) / refTorso;
+    const rny = (rp.y - refHip.y) / refTorso;
+    sum += Math.hypot(cnx - rnx, cny - rny);
+    common++;
+  }
+
+  if (common < CONFIG.STRANGER_MIN_COMMON_JOINTS) {
+    return null;
+  }
+  return sum / common;
+}
+
+/**
+ * 4.3 (6) 別人の判定（位置だけで決めず、カメラ揺れと別人を区別する）：
+ * - 最初のコマと囲み直しの直後（prevHipCenter === null）は枠の中央と比べる。
+ * - 腰のずれが胴の長さ未満なら本人とする。
+ * - 胴の長さ以上ずれたときは、最後に8点そろったコマと比べ、
+ *   a. 胴の長さの比が 0.7〜1.4
+ *   b. 腰のずれが胴の長さの (2.5 + 0.5 × 連続欠損コマ数) 倍以下
+ *   c. 姿勢の差（共通6点以上）が min(0.35, 0.20 + 0.02 × 連続欠損コマ数) 以下
+ *   をすべて満たせば揺れと判断して本人として残し、1つでも外れたら別人とする。
+ */
+export function evaluateStrangerCheck(
+  crop: Rect,
+  landmarks: BodyLandmarks,
+  context?: StrangerCheckContext | null
+): StrangerCheckResult {
+  const hipCenter = getHipCenter(landmarks);
+  const shoulderCenter = getShoulderCenter(landmarks);
+  if (!hipCenter || !shoulderCenter) {
+    return { isStranger: false, keptAsShake: false };
+  }
+  const torsoLength = distance2D(shoulderCenter, hipCenter);
+  if (torsoLength <= 0) {
+    return { isStranger: false, keptAsShake: false };
+  }
+
+  // 最初のコマと囲み直しの直後は枠の中央と比べる
+  if (!context || context.prevHipCenter === null) {
+    const cropCenter: Point2D = {
+      x: crop.x + crop.width / 2,
+      y: crop.y + crop.height / 2,
+    };
+    const drift = distance2D(hipCenter, cropCenter);
+    return {
+      isStranger: drift >= torsoLength * CONFIG.HIP_DRIFT_TORSO_RATIO,
+      keptAsShake: false,
+    };
+  }
+
+  const drift = distance2D(hipCenter, context.prevHipCenter);
+  if (drift < torsoLength * CONFIG.HIP_DRIFT_TORSO_RATIO) {
+    return { isStranger: false, keptAsShake: false };
+  }
+
+  // 胴の長さ以上ずれた → 最後に8点そろったコマと比較
+  const ref = context.lastFullLandmarks;
+  if (!ref) {
+    return { isStranger: true, keptAsShake: false };
+  }
+  const refHip = getHipCenter(ref);
+  const refSh = getShoulderCenter(ref);
+  if (!refHip || !refSh) {
+    return { isStranger: true, keptAsShake: false };
+  }
+  const refTorso = distance2D(refSh, refHip);
+  if (refTorso <= 1e-6) {
+    return { isStranger: true, keptAsShake: false };
+  }
+
+  // a. 胴の長さの比が 0.7〜1.4
+  const torsoRatio = torsoLength / refTorso;
+  if (
+    torsoRatio < CONFIG.STRANGER_TORSO_RATIO_MIN - 1e-9 ||
+    torsoRatio > CONFIG.STRANGER_TORSO_RATIO_MAX + 1e-9
+  ) {
+    return { isStranger: true, keptAsShake: false };
+  }
+
+  // b. 腰のずれが胴の長さの (2.5 + 0.5 × 連続欠損コマ数) 倍以下
+  const misses = Math.max(0, context.consecutiveMisses);
+  const maxDriftMult =
+    CONFIG.STRANGER_MAX_DRIFT_BASE + CONFIG.STRANGER_MAX_DRIFT_PER_MISS * misses;
+  if (drift > torsoLength * maxDriftMult + 1e-9) {
+    return { isStranger: true, keptAsShake: false };
+  }
+
+  // c. 姿勢の差が min(0.35, 0.20 + 0.02 × 連続欠損コマ数) 以下（共通6点以上）
+  const poseDiff = computePoseDifference(landmarks, ref);
+  if (poseDiff === null) {
+    return { isStranger: true, keptAsShake: false };
+  }
+  const maxPoseDiff = Math.min(
+    CONFIG.STRANGER_POSE_DIFF_MAX,
+    CONFIG.STRANGER_POSE_DIFF_BASE + CONFIG.STRANGER_POSE_DIFF_PER_MISS * misses
+  );
+  if (poseDiff > maxPoseDiff + 1e-9) {
+    return { isStranger: true, keptAsShake: false };
+  }
+
+  return { isStranger: false, keptAsShake: true };
+}
+
+/**
+ * 後方互換ラッパー（単純に別人かどうかを boolean で返す）。
  */
 export function isHipDriftExceeded(
   crop: Rect,
   landmarks: BodyLandmarks,
   prevHipCenter?: Point2D | null,
-  ratio: number = CONFIG.HIP_DRIFT_TORSO_RATIO
+  lastFullLandmarks?: BodyLandmarks | null,
+  consecutiveMisses = 0
 ): boolean {
-  const hipCenter = getHipCenter(landmarks);
-  const shoulderCenter = getShoulderCenter(landmarks);
-  if (!hipCenter || !shoulderCenter) {
-    return false;
-  }
-  const torsoLength = distance2D(shoulderCenter, hipCenter);
-  if (torsoLength <= 0) {
-    return false;
-  }
-  const refPoint: Point2D = prevHipCenter ?? {
-    x: crop.x + crop.width / 2,
-    y: crop.y + crop.height / 2,
-  };
-  const drift = distance2D(hipCenter, refPoint);
-  return drift >= torsoLength * ratio;
+  return evaluateStrangerCheck(crop, landmarks, {
+    prevHipCenter: prevHipCenter ?? null,
+    lastFullLandmarks: lastFullLandmarks ?? null,
+    consecutiveMisses,
+  }).isStranger;
 }
 
 /**

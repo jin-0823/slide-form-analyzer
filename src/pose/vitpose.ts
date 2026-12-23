@@ -12,10 +12,13 @@ import type {
   BodyLandmarks,
   JointName,
   LandmarkPoint,
-  Point2D,
   Rect,
 } from "../types";
-import { hasAllRequiredJoints, isHipDriftExceeded } from "./crop";
+import {
+  evaluateStrangerCheck,
+  hasAllRequiredJoints,
+  type StrangerCheckContext,
+} from "./crop";
 
 /**
  * COCO 17点のランドマーク番号（ViTPose の出力順）
@@ -228,11 +231,12 @@ export class VitPoseDetector {
   async detectCanvas(
     canvas: HTMLCanvasElement,
     crop: Rect,
-    prevHipCenter?: Point2D | null
+    strangerCtx?: StrangerCheckContext | null
   ): Promise<{
     landmarks: BodyLandmarks | null;
     hasAllRequiredJoints: boolean;
     rawScores: Record<JointName, number | null>;
+    keptAsShake?: boolean;
     rejectReason?: "notDetected" | "hipDrift";
   }> {
     if (!this.model || !this.processor) {
@@ -278,8 +282,9 @@ export class VitPoseDetector {
       };
     }
 
-    // 4.3 (6) 直前の腰の位置（初回・囲み直し直後は枠中央）から胴の長さ以上ずれていたら別人判定
-    if (isHipDriftExceeded(crop, body, prevHipCenter)) {
+    // 4.3 (6) 位置だけで別人と決めず、胴の長さ比・ずれ上限・姿勢差で判定する
+    const stranger = evaluateStrangerCheck(crop, body, strangerCtx);
+    if (stranger.isStranger) {
       return {
         landmarks: null,
         hasAllRequiredJoints: false,
@@ -292,6 +297,7 @@ export class VitPoseDetector {
       landmarks: body,
       hasAllRequiredJoints: hasAllRequiredJoints(body),
       rawScores,
+      keptAsShake: stranger.keptAsShake,
     };
   }
 
