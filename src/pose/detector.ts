@@ -9,6 +9,7 @@ import type {
 } from "../types";
 import {
   computeScaledSize,
+  drawPaddedCropToCanvas,
   hasAllRequiredJoints,
   isHipDriftExceeded,
   mapCropNormalizedToVideoPixel,
@@ -154,14 +155,11 @@ export class PoseDetector {
       this.canvas.height = scaled.height;
     }
 
-    this.ctx.drawImage(
+    // 動画の端ではみ出した部分は黒で埋め、横3：縦4を保つ（設計書 4.3）
+    drawPaddedCropToCanvas(
+      this.ctx,
       video,
-      crop.x,
-      crop.y,
-      crop.width,
-      crop.height,
-      0,
-      0,
+      crop,
       scaled.width,
       scaled.height
     );

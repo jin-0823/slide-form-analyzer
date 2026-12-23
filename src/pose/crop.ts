@@ -13,48 +13,43 @@ const ALL_JOINTS: JointName[] = [
 ];
 
 /**
- * 矩形を動画サイズ [0, videoWidth] x [0, videoHeight] の範囲に収める。
+ * 指定中心と縦の長さから、必ず横3：縦4（width = height * 0.75）の矩形を作る。
+ * 動画端ではみ出した部分は描画時に黒で埋めるため、ここでは縦横比を崩さない（設計書 4.3）。
  */
-export function clampRectToVideo(
-  rect: Rect,
-  videoWidth: number,
-  videoHeight: number
+export function make3By4Rect(
+  centerX: number,
+  centerY: number,
+  height: number
 ): Rect {
-  const x1 = Math.max(0, Math.min(videoWidth - 1, rect.x));
-  const y1 = Math.max(0, Math.min(videoHeight - 1, rect.y));
-  const x2 = Math.max(x1 + 1, Math.min(videoWidth, rect.x + rect.width));
-  const y2 = Math.max(y1 + 1, Math.min(videoHeight, rect.y + rect.height));
+  const h = Math.max(4, height);
+  const w = h * CONFIG.CROP_ASPECT_RATIO;
   return {
-    x: x1,
-    y: y1,
-    width: x2 - x1,
-    height: y2 - y1,
+    x: centerX - w / 2,
+    y: centerY - h / 2,
+    width: w,
+    height: h,
   };
 }
 
 /**
- * 4.3 (1) 最初のコマは、囲まれた四角を縦横 1.5 倍に広げて切り抜く。
+ * 4.3 (1) 最初のコマの1回目用：囲まれた四角を縦横 1.5 倍に広げ、横3：縦4 に整える。
  */
 export function expandInitialRect(
   box: Rect,
-  videoWidth: number,
-  videoHeight: number,
+  _videoWidth: number,
+  _videoHeight: number,
   scale: number = CONFIG.CROP_INITIAL_SCALE
 ): Rect {
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
-  const width = box.width * scale;
-  const height = box.height * scale;
-  return clampRectToVideo(
-    {
-      x: cx - width / 2,
-      y: cy - height / 2,
-      width,
-      height,
-    },
-    videoWidth,
-    videoHeight
+  const expandedW = box.width * scale;
+  const expandedH = box.height * scale;
+  const height = Math.max(
+    expandedH,
+    expandedW / CONFIG.CROP_ASPECT_RATIO,
+    4
   );
+  return make3By4Rect(cx, cy, height);
 }
 
 /**
@@ -87,9 +82,6 @@ export function mapCropNormalizedToVideoPixel(
   };
 }
 
-/**
- * 2点の中点を返す。片方だけある場合はその点を返す。両方 null なら null。
- */
 function midpointOrAvailable(
   a: Point2D | null,
   b: Point2D | null
@@ -100,23 +92,14 @@ function midpointOrAvailable(
   return a ?? b ?? null;
 }
 
-/**
- * 腰の中心を求める。
- */
 export function getHipCenter(landmarks: BodyLandmarks): Point2D | null {
   return midpointOrAvailable(landmarks.leftHip, landmarks.rightHip);
 }
 
-/**
- * 肩の中心を求める。
- */
 export function getShoulderCenter(landmarks: BodyLandmarks): Point2D | null {
   return midpointOrAvailable(landmarks.leftShoulder, landmarks.rightShoulder);
 }
 
-/**
- * 2点間の距離（ピクセル）を求める。
- */
 export function distance2D(a: Point2D, b: Point2D): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
@@ -148,60 +131,118 @@ export function isHipDriftExceeded(
 }
 
 /**
- * 4.3 (4) 次のコマの切り抜き領域を求める。
- * 直前の腰の中心を中心に、一辺が「検出した体の縦の長さ × 2」の正方形を作る。
- * 大きさは前の値と平均し、急に変えない。
+ * 4.3 (4) 検出した点の広がりから、目標の切り抜き縦長さを求める。
+ * 縦の長さ = max(縦の広がり, 横の広がり ÷ 0.75) × 倍率【仮】
+ * 肩と足首のどちらかが欠けている場合は null を返す。
+ */
+function computeBodyTargetHeight(
+  landmarks: BodyLandmarks,
+  multiplier: number
+): number | null {
+  const hasUpper =
+    landmarks.leftShoulder !== null || landmarks.rightShoulder !== null;
+  const hasLower =
+    landmarks.leftAnkle !== null || landmarks.rightAnkle !== null;
+  if (!hasUpper || !hasLower) return null;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const joint of ALL_JOINTS) {
+    const pt = landmarks[joint];
+    if (!pt) continue;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+
+  const vertSpread = maxY - minY;
+  const horizSpread = maxX - minX;
+  const base = Math.max(vertSpread, horizSpread / CONFIG.CROP_ASPECT_RATIO);
+  return base > 1 ? base * multiplier : null;
+}
+
+/**
+ * 4.3 (1) 最初のコマおよび囲み直し時の2回目検出用に、検出した体から直接 3:4 切り抜き枠を作る。
+ */
+export function computeBodyCropRect(
+  landmarks: BodyLandmarks,
+  multiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER
+): Rect | null {
+  const hipCenter = getHipCenter(landmarks);
+  const targetH = computeBodyTargetHeight(landmarks, multiplier);
+  if (!hipCenter || targetH === null) return null;
+  return make3By4Rect(hipCenter.x, hipCenter.y, targetH);
+}
+
+/**
+ * 4.3 (4) 次のコマの切り抜き領域（横3：縦4）を求める。
+ * 直前の腰の中心を中心に、縦は max(縦の広がり, 横の広がり ÷ 0.75) × 倍率、横はその 0.75 倍。
+ * 大きさは前の値と平均し、急に変えない。肩と足首のどちらかが欠けたコマでは大きさを変えない。
  */
 export function computeNextCropRect(
   prevCrop: Rect,
   landmarks: BodyLandmarks,
-  videoWidth: number,
-  videoHeight: number,
-  bodyHeightMultiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER
+  _videoWidth: number,
+  _videoHeight: number,
+  multiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER
 ): Rect | null {
   const hipCenter = getHipCenter(landmarks);
   if (!hipCenter) {
     return null;
   }
 
-  const prevSize = Math.max(prevCrop.width, prevCrop.height);
+  const prevHeight = prevCrop.height;
+  const targetHeight = computeBodyTargetHeight(landmarks, multiplier);
+  const nextHeight =
+    targetHeight !== null ? (targetHeight + prevHeight) / 2 : prevHeight;
 
-  // 肩と足首が両方1点以上取れているときだけ体の縦の長さを更新する
-  // （足首が欠けたコマで胴だけの長さを使って切り抜き枠が急縮小するのを防ぐ）
-  const hasUpper =
-    landmarks.leftShoulder !== null || landmarks.rightShoulder !== null;
-  const hasLower =
-    landmarks.leftAnkle !== null || landmarks.rightAnkle !== null;
+  return make3By4Rect(hipCenter.x, hipCenter.y, nextHeight);
+}
 
-  let targetSize = prevSize;
-  if (hasUpper && hasLower) {
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const joint of ALL_JOINTS) {
-      const pt = landmarks[joint];
-      if (pt) {
-        if (pt.y < minY) minY = pt.y;
-        if (pt.y > maxY) maxY = pt.y;
-      }
-    }
-    const bodyHeight = maxY - minY;
-    if (bodyHeight > 1) {
-      targetSize = bodyHeight * bodyHeightMultiplier;
-    }
-  }
+/**
+ * 動画の端ではみ出した部分を黒で埋め、横3：縦4 を保ったままキャンバスへ切り抜き描画する。
+ */
+export function drawPaddedCropToCanvas(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  crop: Rect,
+  destW: number,
+  destH: number
+): void {
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, destW, destH);
 
-  // 大きさは前の値と平均し、急に変えない
-  const nextSize = (targetSize + prevSize) / 2;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (vw <= 0 || vh <= 0 || crop.width <= 0 || crop.height <= 0) return;
 
-  return clampRectToVideo(
-    {
-      x: hipCenter.x - nextSize / 2,
-      y: hipCenter.y - nextSize / 2,
-      width: nextSize,
-      height: nextSize,
-    },
-    videoWidth,
-    videoHeight
+  const srcX1 = Math.max(0, crop.x);
+  const srcY1 = Math.max(0, crop.y);
+  const srcX2 = Math.min(vw, crop.x + crop.width);
+  const srcY2 = Math.min(vh, crop.y + crop.height);
+
+  if (srcX2 <= srcX1 || srcY2 <= srcY1) return;
+
+  const scaleX = destW / crop.width;
+  const scaleY = destH / crop.height;
+  const dstX = (srcX1 - crop.x) * scaleX;
+  const dstY = (srcY1 - crop.y) * scaleY;
+  const dstW = (srcX2 - srcX1) * scaleX;
+  const dstH = (srcY2 - srcY1) * scaleY;
+
+  ctx.drawImage(
+    video,
+    srcX1,
+    srcY1,
+    srcX2 - srcX1,
+    srcY2 - srcY1,
+    dstX,
+    dstY,
+    dstW,
+    dstH
   );
 }
 

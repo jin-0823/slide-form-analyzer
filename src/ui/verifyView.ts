@@ -6,6 +6,7 @@ import {
   type FrameReviewLabel,
   type ModelSampleResult,
 } from "../analysis/verify";
+import { drawPaddedCropToCanvas } from "../pose/crop";
 import type { PoseDetector } from "../pose/detector";
 import type { FpsOption, JointName, PoseFrame, PoseModelVariant } from "../types";
 import { seekVideo } from "../video/frames";
@@ -146,7 +147,7 @@ export async function runSkeletonVerificationView(
     off.width = cw;
     off.height = ch;
     const ctx = off.getContext("2d")!;
-    ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, cw, ch);
+    drawPaddedCropToCanvas(ctx, video, crop, cw, ch);
     cropImages.push(off);
 
     stepDone++;

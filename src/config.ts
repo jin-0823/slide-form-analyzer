@@ -16,8 +16,10 @@ export const CONFIG = {
   CROP_INITIAL_SCALE: 1.5,
   /** 検出時に長い辺を合わせるサイズ（px） */
   CROP_MAX_EDGE_PX: 640,
-  /** 次のコマの切り抜き一辺 = 検出した体の縦の長さ × この倍率 */
-  CROP_BODY_HEIGHT_MULTIPLIER: 2.0,
+  /** 切り抜きの縦横比（横：縦 = 3：4） */
+  CROP_ASPECT_RATIO: 0.75,
+  /** 【仮】次のコマの切り抜き縦長さ = max(縦広がり, 横広がり / 0.75) × この倍率 */
+  CROP_BODY_HEIGHT_MULTIPLIER: 1.6,
   /** 【仮】切り抜き中央から腰の中心がこの倍率 × 胴の長さ以上ずれたら別人とみなして null にする */
   HIP_DRIFT_TORSO_RATIO: 1.0,
   /** 連続して検出できなかったときに囲み直しを求めるコマ数 */

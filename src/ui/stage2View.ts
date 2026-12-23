@@ -18,7 +18,11 @@ import {
 } from "../analysis/summary";
 import { detectTurns } from "../analysis/turns";
 import { CONFIG } from "../config";
-import { computeNextCropRect, expandInitialRect } from "../pose/crop";
+import {
+  computeBodyCropRect,
+  computeNextCropRect,
+  expandInitialRect,
+} from "../pose/crop";
 import { PoseDetector } from "../pose/detector";
 import type {
   CaptureSettings,
@@ -206,12 +210,12 @@ export function mountStage2App(root: HTMLElement): void {
             </div>
 
             <div class="field">
-              <label>切り抜き倍率（体の縦の長さ × 倍率）</label>
+              <label>切り抜き倍率（体の広がり × 倍率・横3：縦4）</label>
               <div class="btn-row">
-                <button id="btn-crop-15" type="button">1.5倍</button>
-                <button id="btn-crop-20" type="button" class="btn-active">2.0倍（標準）</button>
-                <button id="btn-crop-25" type="button">2.5倍</button>
-                <button id="btn-crop-30" type="button">3.0倍</button>
+                <button id="btn-crop-15" type="button">1.4倍</button>
+                <button id="btn-crop-20" type="button" class="btn-active">1.6倍（標準）</button>
+                <button id="btn-crop-25" type="button">2.0倍</button>
+                <button id="btn-crop-30" type="button">2.5倍</button>
               </div>
             </div>
 
@@ -1027,10 +1031,10 @@ export function mountStage2App(root: HTMLElement): void {
       btn.classList.toggle("btn-active", btn === activeBtn);
     }
   }
-  btnCrop15.addEventListener("click", () => setCropMultiplier(1.5, btnCrop15));
-  btnCrop20.addEventListener("click", () => setCropMultiplier(2.0, btnCrop20));
-  btnCrop25.addEventListener("click", () => setCropMultiplier(2.5, btnCrop25));
-  btnCrop30.addEventListener("click", () => setCropMultiplier(3.0, btnCrop30));
+  btnCrop15.addEventListener("click", () => setCropMultiplier(1.4, btnCrop15));
+  btnCrop20.addEventListener("click", () => setCropMultiplier(1.6, btnCrop20));
+  btnCrop25.addEventListener("click", () => setCropMultiplier(2.0, btnCrop25));
+  btnCrop30.addEventListener("click", () => setCropMultiplier(2.5, btnCrop30));
 
   function setModelVariant(
     variant: PoseModelVariant,
@@ -1215,6 +1219,15 @@ export function mountStage2App(root: HTMLElement): void {
 
       let outcome = await detector.detectInCrop(video, currentCrop);
 
+      // 4.3 (1) 最初のコマは2回検出する：1回目の体から3:4で切り抜き直し、2回目を採用
+      if (i === 0 && outcome.landmarks) {
+        const refined = computeBodyCropRect(outcome.landmarks, cropMultiplier);
+        if (refined) {
+          currentCrop = refined;
+          outcome = await detector.detectInCrop(video, currentCrop);
+        }
+      }
+
       if (outcome.landmarks === null) {
         consecutiveMisses++;
       } else {
@@ -1229,7 +1242,15 @@ export function mountStage2App(root: HTMLElement): void {
         }
         currentCrop = expandInitialRect(newBox, videoWidth, videoHeight);
         consecutiveMisses = 0;
+        // 4.3 (1) 手動で囲み直したときも同じ（1回目→切り抜き直して2回目を採用）
         outcome = await detector.detectInCrop(video, currentCrop);
+        if (outcome.landmarks) {
+          const refined = computeBodyCropRect(outcome.landmarks, cropMultiplier);
+          if (refined) {
+            currentCrop = refined;
+            outcome = await detector.detectInCrop(video, currentCrop);
+          }
+        }
       }
 
       if (outcome.hasAllRequiredJoints) {
