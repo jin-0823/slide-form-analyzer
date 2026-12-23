@@ -1,12 +1,67 @@
+import type { VitPoseDtype } from "../pose/vitpose";
+
 /**
  * 圏外（オフライン）利用の準備状態を確認するヘルパー。
- * - Service Worker が有効（アプリ本体＋wasm類がキャッシュ済み）
- * - Browser Cache Storage に ViTPose の ONNX モデルが保存済み
+ * 以下のすべてがそろっているときだけ ready = true にする：
+ * 1. Service Worker が有効（アプリ本体がキャッシュ済み）
+ * 2. 使う dtype の ViTPose のモデル（.onnx）
+ * 3. config.json
+ * 4. preprocessor_config.json
+ * 5. onnxruntime-web の .wasm と .mjs
  */
 export interface OfflineReadiness {
   swReady: boolean;
+  hasModel: boolean;
+  hasConfig: boolean;
+  hasPreprocessor: boolean;
+  hasOrtWasm: boolean;
+  hasOrtMjs: boolean;
   modelCached: boolean;
   ready: boolean;
+}
+
+function matchesVitPoseDtypeModel(url: string, dtype: VitPoseDtype): boolean {
+  if (!url.includes("vitpose-base-simple")) return false;
+  if (dtype === "fp32") {
+    return /\/model\.onnx(\?|$)/.test(url);
+  }
+  if (dtype === "fp16") {
+    return /\/model_fp16\.onnx(\?|$)/.test(url);
+  }
+  return /\/model_q4f16\.onnx(\?|$)/.test(url);
+}
+
+/**
+ * キャッシュ内の URL 一覧から、圏外利用に必要なファイルがすべてそろっているか判定する純粋関数。
+ */
+export function evaluateOfflineCacheUrls(
+  urls: string[],
+  dtype: VitPoseDtype = "fp32"
+): Omit<OfflineReadiness, "swReady" | "ready"> {
+  const hasModel = urls.some((u) => matchesVitPoseDtypeModel(u, dtype));
+  const hasConfig = urls.some(
+    (u) =>
+      u.includes("vitpose-base-simple") && /\/config\.json(\?|$)/.test(u)
+  );
+  const hasPreprocessor = urls.some(
+    (u) =>
+      u.includes("vitpose-base-simple") &&
+      /\/preprocessor_config\.json(\?|$)/.test(u)
+  );
+  const hasOrtWasm = urls.some((u) => /ort-wasm[^/]*\.wasm(\?|$)/.test(u));
+  const hasOrtMjs = urls.some((u) => /ort-wasm[^/]*\.mjs(\?|$)/.test(u));
+
+  const modelCached =
+    hasModel && hasConfig && hasPreprocessor && hasOrtWasm && hasOrtMjs;
+
+  return {
+    hasModel,
+    hasConfig,
+    hasPreprocessor,
+    hasOrtWasm,
+    hasOrtMjs,
+    modelCached,
+  };
 }
 
 /**
@@ -22,7 +77,9 @@ export async function cleanupLegacyModelCache(): Promise<void> {
   }
 }
 
-export async function checkOfflineReadiness(): Promise<OfflineReadiness> {
+export async function checkOfflineReadiness(
+  dtype: VitPoseDtype = "fp32"
+): Promise<OfflineReadiness> {
   let swReady = false;
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     try {
@@ -33,32 +90,26 @@ export async function checkOfflineReadiness(): Promise<OfflineReadiness> {
     }
   }
 
-  let modelCached = false;
+  const urls: string[] = [];
   if (typeof caches !== "undefined") {
     try {
       const cacheNames = await caches.keys();
       for (const name of cacheNames) {
         const cache = await caches.open(name);
         const keys = await cache.keys();
-        if (
-          keys.some(
-            (req) =>
-              req.url.includes("vitpose-base-simple") &&
-              req.url.includes(".onnx")
-          )
-        ) {
-          modelCached = true;
-          break;
+        for (const req of keys) {
+          urls.push(req.url);
         }
       }
     } catch {
-      modelCached = false;
+      // 無視
     }
   }
 
+  const evaluated = evaluateOfflineCacheUrls(urls, dtype);
   return {
     swReady,
-    modelCached,
-    ready: swReady && modelCached,
+    ...evaluated,
+    ready: swReady && evaluated.modelCached,
   };
 }
