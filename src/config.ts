@@ -91,7 +91,7 @@ export const CONFIG = {
     "inner-lead": false,
     "outer-extend": true,
     angulation: true,
-    shin: false,
+    shin: true,
   },
 
   // 6.4 「今の課題」の初期値（なしのときは1.5倍優先をしない）

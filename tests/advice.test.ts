@@ -351,4 +351,34 @@ describe("6.2 同じ動画の記録は1件として数える", () => {
     );
     expect(baselineForQ4).toBeNull();
   });
+
+  it("既定設定で shin の左右差が 10 度あり、ほかに差がなければ shin が選ばれる", () => {
+    const summary = makeEmptySummary();
+    summary["outer-extend"] = {
+      left: { value: 1.12, turns: 2 },
+      right: { value: 1.12, turns: 2 },
+    };
+    summary.angulation = {
+      left: { value: 20, turns: 2 },
+      right: { value: 20, turns: 2 },
+    };
+    summary.shin = {
+      left: { value: 4, turns: 2 },
+      right: { value: 14, turns: 2 },
+    };
+
+    const res = selectAdvice({
+      summary,
+      turns: [],
+      detectionRate: 0.95,
+      view: "back",
+    });
+
+    expect(res.kind).toBe("fix");
+    if (res.kind === "fix") {
+      expect(res.metric).toBe("shin");
+      expect(res.side).toBe("right");
+      expect(Math.abs(res.diff - 10)).toBeLessThanOrEqual(0.1);
+    }
+  });
 });
