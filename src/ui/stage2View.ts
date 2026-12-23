@@ -1,0 +1,1828 @@
+import { computeAllFrameMetrics, tiltDeg } from "../analysis/metrics";
+import {
+  cleanAndSmoothPoseFrames,
+  swapLeftRightInRange,
+} from "../analysis/smooth";
+import {
+  computeDetectionRate,
+  populateTurnValues,
+  summarizeKneeAngles,
+  summarizeTurnDurations,
+  summarizeTurns,
+} from "../analysis/summary";
+import { detectTurns } from "../analysis/turns";
+import { CONFIG } from "../config";
+import { computeNextCropRect, expandInitialRect } from "../pose/crop";
+import { PoseDetector } from "../pose/detector";
+import type {
+  CaptureSettings,
+  CaptureType,
+  Direction,
+  FpsOption,
+  JointName,
+  Point2D,
+  PoseFrame,
+  PoseModelVariant,
+  Rect,
+  RollRef,
+  Side,
+  Sport,
+  Stage2Result,
+  Technique,
+  Turn,
+  ViewType,
+} from "../types";
+import { buildFrameTimestamps, seekVideo } from "../video/frames";
+import { drawMetricsChart } from "./chart";
+import { drawSelectionBox, drawSkeletonOverlay } from "./skeleton";
+
+type ScreenMode = "setup" | "analyzing" | "reselect" | "result";
+
+const STORAGE_KEY_SETTINGS = "slide-form-analyzer:lastSettings:v1";
+
+function loadLastSettings(): CaptureSettings {
+  const fallback: CaptureSettings = {
+    sport: "ski",
+    technique: "carving",
+    capture: "follow",
+    view: "back",
+    direction: "toRight",
+  };
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<CaptureSettings>;
+    return {
+      sport: parsed.sport === "inline" ? "inline" : "ski",
+      technique:
+        parsed.technique === "rail" && parsed.sport === "inline"
+          ? "rail"
+          : parsed.technique === "other"
+            ? "other"
+            : "carving",
+      capture: parsed.capture === "pan" ? "pan" : "follow",
+      view:
+        parsed.view === "side" || parsed.view === "front" || parsed.view === "back"
+          ? parsed.view
+          : "back",
+      direction: parsed.direction === "toLeft" ? "toLeft" : "toRight",
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveLastSettings(settings: CaptureSettings): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+  } catch {
+    // プライベートモード等で保存できない場合は無視
+  }
+}
+
+function fmtNum(v: number | null | undefined, digits: number, suffix = ""): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) {
+    return "測定不可";
+  }
+  return `${v.toFixed(digits)}${suffix}`;
+}
+
+/**
+ * 段階2の画面全体（4.1 入力・骨格検出・5章の全指標計算・ターン編集・左右入替・ρ指定）を管理する。
+ */
+export function mountStage2App(root: HTMLElement): void {
+  root.innerHTML = `
+    <header class="app-header">
+      <h1>滑走フォーム分析</h1>
+      <span class="stage-badge">段階2：指標計算とターン検出</span>
+    </header>
+
+    <main class="container">
+      <!-- 1. 設定画面 -->
+      <section id="screen-setup">
+        <div class="layout-split">
+          <div class="card">
+            <h2>1. 動画を選んで滑走者を囲む</h2>
+            <div class="btn-row">
+              <label class="file-label btn-primary btn-full" for="video-file-input">
+                動画ファイルを選ぶ
+              </label>
+              <input id="video-file-input" class="file-input-hidden" type="file" accept="video/*" />
+            </div>
+            <p id="video-meta" class="info-text">MP4（H.264）などの動画を選択してください。</p>
+            <div id="video-error" class="error-box hidden"></div>
+
+            <div id="setup-canvas-area" class="hidden">
+              <p class="canvas-hint">最初のコマで、滑走者を指またはマウスで四角く囲んでください</p>
+              <div class="stage-canvas-wrap">
+                <canvas id="setup-canvas"></canvas>
+              </div>
+              <div class="btn-row" style="margin-top: 8px;">
+                <button id="btn-clear-box" type="button">囲みをやり直す</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>2. 撮影条件（4.1）と範囲</h2>
+
+            <div class="field">
+              <label>種目</label>
+              <div class="segmented">
+                <button id="btn-sport-ski" type="button">スキー</button>
+                <button id="btn-sport-inline" type="button">インライン</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>練習内容</label>
+              <div class="segmented-3">
+                <button id="btn-tech-carving" type="button">カービング</button>
+                <button id="btn-tech-rail" type="button">レールターン</button>
+                <button id="btn-tech-other" type="button">その他</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>撮り方</label>
+              <div class="segmented">
+                <button id="btn-cap-pan" type="button">振り撮り</button>
+                <button id="btn-cap-follow" type="button">追い撮り</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>見えている向き（向きが変わらない範囲を選んでください）</label>
+              <div class="segmented-3">
+                <button id="btn-view-side" type="button">真横</button>
+                <button id="btn-view-front" type="button">正面</button>
+                <button id="btn-view-back" type="button">後ろ</button>
+              </div>
+            </div>
+
+            <div id="field-direction" class="field hidden">
+              <label>進む方向（真横のみ）</label>
+              <div class="segmented">
+                <button id="btn-dir-right" type="button">画面の右へ</button>
+                <button id="btn-dir-left" type="button">画面の左へ</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>開始・終了時刻（最長${CONFIG.MAX_RANGE_SEC}秒、初期値${CONFIG.DEFAULT_RANGE_SEC}秒）</label>
+              <div class="range-grid">
+                <div>
+                  <label for="input-start-sec">開始（秒）</label>
+                  <input id="input-start-sec" type="number" step="0.1" min="0" value="0" disabled />
+                </div>
+                <div>
+                  <label for="input-end-sec">終了（秒）</label>
+                  <input id="input-end-sec" type="number" step="0.1" min="0" value="10" disabled />
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="slider-start-sec">開始位置の調整（最初のコマが連動します）</label>
+              <input id="slider-start-sec" type="range" min="0" max="10" step="0.1" value="0" disabled />
+            </div>
+
+            <div class="field">
+              <label>1秒あたりのコマ数</label>
+              <div class="segmented">
+                <button id="btn-fps-30" type="button" class="btn-active">30コマ/秒（標準）</button>
+                <button id="btn-fps-15" type="button">15コマ/秒（高速）</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>切り抜き倍率（体の縦の長さ × 倍率）</label>
+              <div class="btn-row">
+                <button id="btn-crop-15" type="button">1.5倍</button>
+                <button id="btn-crop-20" type="button" class="btn-active">2.0倍（標準）</button>
+                <button id="btn-crop-25" type="button">2.5倍</button>
+                <button id="btn-crop-30" type="button">3.0倍</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>検出モデル</label>
+              <div class="btn-row">
+                <button id="btn-model-vitpose" type="button" class="btn-active">ViTPose（HF・高精度）</button>
+                <button id="btn-model-full" type="button">MediaPipe full</button>
+                <button id="btn-model-heavy" type="button">MediaPipe heavy</button>
+              </div>
+            </div>
+
+            <button id="btn-start-analysis" type="button" class="btn-primary btn-full" disabled>
+              分析を開始する
+            </button>
+            <p id="start-hint" class="info-text">動画を選び、滑走者を囲むと開始できます。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 分析中画面 -->
+      <section id="screen-analyzing" class="hidden">
+        <div class="card">
+          <h2>骨格を検出しています…</h2>
+          <p id="analyze-status" class="info-text">モデルを読み込んでいます…</p>
+          <div class="progress-track">
+            <div id="analyze-progress-fill" class="progress-fill"></div>
+          </div>
+          <div class="stage-canvas-wrap" style="margin: 10px 0;">
+            <canvas id="analyze-canvas"></canvas>
+          </div>
+          <button id="btn-cancel-analysis" type="button" class="btn-danger btn-full">
+            分析を中止する
+          </button>
+        </div>
+      </section>
+
+      <!-- 3. 10コマ連続未検出時の囲み直し画面 -->
+      <section id="screen-reselect" class="hidden">
+        <div class="card">
+          <h2>滑走者を囲み直してください</h2>
+          <p id="reselect-message" class="warn-box"></p>
+          <div class="stage-canvas-wrap" style="margin: 10px 0;">
+            <canvas id="reselect-canvas"></canvas>
+          </div>
+          <div class="btn-row">
+            <button id="btn-resume-analysis" type="button" class="btn-primary" disabled>
+              囲み直して再開する
+            </button>
+            <button id="btn-stop-from-reselect" type="button">
+              ここまでで結果を見る
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 結果画面（段階2：指標・グラフ・ターン編集・左右入替・ρ指定） -->
+      <section id="screen-result" class="hidden">
+        <div class="layout-split">
+          <!-- 左カラム：動画＋グラフ -->
+          <div>
+            <div class="card">
+              <h2>骨格を重ねた動画</h2>
+              <div id="roll-pick-banner" class="warn-box hidden" style="margin-bottom: 8px;"></div>
+              <div class="stage-canvas-wrap">
+                <canvas id="result-canvas"></canvas>
+              </div>
+
+              <div class="legend-row">
+                <span><span class="legend-dot" style="background: var(--right-color);"></span>右半身</span>
+                <span><span class="legend-dot" style="background: var(--left-color);"></span>左半身</span>
+              </div>
+
+              <input id="result-seek" class="seek-slider" type="range" min="0" max="0" step="1" value="0" />
+              <p id="result-frame-info" class="info-text"></p>
+
+              <div class="btn-row" style="margin-bottom: 8px;">
+                <button id="btn-prev-frame" type="button">◀ 1コマ戻す</button>
+                <button id="btn-play-pause" type="button" class="btn-primary">再生</button>
+                <button id="btn-next-frame" type="button">1コマ進む ▶</button>
+              </div>
+
+              <div class="btn-row">
+                <button id="btn-speed-025" type="button">0.25倍</button>
+                <button id="btn-speed-050" type="button" class="btn-active">0.5倍</button>
+                <button id="btn-speed-100" type="button">1.0倍</button>
+              </div>
+
+              <label class="checkbox-row" style="margin-top: 8px;">
+                <input id="chk-show-crop" type="checkbox" checked />
+                切り抜き枠（緑の破線）を表示する
+              </label>
+              <label class="checkbox-row">
+                <input id="chk-show-labels" type="checkbox" />
+                「右」「左」の文字を表示する
+              </label>
+            </div>
+
+            <div class="card">
+              <h2 id="chart-title">脚の傾きの推移（クリックでその時刻へ移動）</h2>
+              <canvas id="metrics-chart" class="chart-canvas"></canvas>
+              <p id="chart-note" class="info-text"></p>
+            </div>
+          </div>
+
+          <!-- 右カラム：左右別集計・ターン編集・左右入替・ρ指定・検出率 -->
+          <div>
+            <div class="card">
+              <h2>左右別の指標（5章）</h2>
+              <p id="res-view-note" class="info-text"></p>
+              <div id="res-summary-table"></div>
+              <div id="res-low-warning" class="warn-box hidden"></div>
+            </div>
+
+            <div class="card">
+              <h2>ターンの確認と修正（5.9 / 5.3）</h2>
+              <p id="turn-help-text" class="info-text"></p>
+              <div id="turn-list" class="turn-list"></div>
+
+              <details style="margin-top: 10px;">
+                <summary style="font-weight: 700; cursor: pointer; min-height: 36px;">
+                  ＋ ターンを手動で追加する
+                </summary>
+                <div class="field" style="margin-top: 8px;">
+                  <div class="segmented">
+                    <button id="btn-add-turn-left" type="button" class="btn-active">左ターン</button>
+                    <button id="btn-add-turn-right" type="button">右ターン</button>
+                  </div>
+                </div>
+                <div class="inline-form-grid">
+                  <div>
+                    <label for="input-turn-start">開始（秒）</label>
+                    <input id="input-turn-start" type="number" step="0.05" />
+                    <button id="btn-set-turn-start" type="button" class="btn-full" style="margin-top: 4px; min-height: 40px;">現在時刻をセット</button>
+                  </div>
+                  <div>
+                    <label for="input-turn-end">終了（秒）</label>
+                    <input id="input-turn-end" type="number" step="0.05" />
+                    <button id="btn-set-turn-end" type="button" class="btn-full" style="margin-top: 4px; min-height: 40px;">現在時刻をセット</button>
+                  </div>
+                </div>
+                <button id="btn-add-turn-submit" type="button" class="btn-primary btn-full" style="margin-top: 8px;">
+                  このターンを追加して再計算
+                </button>
+              </details>
+            </div>
+
+            <!-- 振り撮り・正面/後ろ用：カメラ傾き ρ 指定（5.8） -->
+            <div id="card-roll-ref" class="card hidden">
+              <h2>カメラの傾き ρ の補正（振り撮り用・5.8）</h2>
+              <p class="info-text">
+                画面内の本来まっすぐ立っている物（支柱・建物・標識など）の下と上をクリックして指定します。複数時刻で指定すると間を直線で結びます。
+              </p>
+              <button id="btn-toggle-roll-pick" type="button" class="btn-full">
+                この時刻で垂直の基準線を指定する
+              </button>
+              <div id="roll-ref-list" style="margin-top: 8px;"></div>
+            </div>
+
+            <!-- 左右の入れ替え（5.3） -->
+            <div class="card">
+              <h2>骨格の左右を入れ替える（5.3）</h2>
+              <p class="info-text">
+                左右の足が入れ替わって検出された範囲があれば、開始〜終了時刻を指定して左右を反転できます。
+              </p>
+              <div class="inline-form-grid">
+                <div>
+                  <label for="input-swap-start">開始（秒）</label>
+                  <input id="input-swap-start" type="number" step="0.05" />
+                  <button id="btn-set-swap-start" type="button" class="btn-full" style="margin-top: 4px; min-height: 40px;">現在時刻をセット</button>
+                </div>
+                <div>
+                  <label for="input-swap-end">終了（秒）</label>
+                  <input id="input-swap-end" type="number" step="0.05" />
+                  <button id="btn-set-swap-end" type="button" class="btn-full" style="margin-top: 4px; min-height: 40px;">現在時刻をセット</button>
+                </div>
+              </div>
+              <div class="btn-row" style="margin-top: 8px;">
+                <button id="btn-swap-all-range" type="button">全範囲をセット</button>
+                <button id="btn-swap-apply" type="button" class="btn-primary">左右を入れ替えて再計算</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>検出率と処理時間</h2>
+              <div class="metrics-grid">
+                <div class="metric-box">
+                  <div class="metric-label">検出率</div>
+                  <div id="res-detection-rate" class="metric-value">--</div>
+                  <div id="res-detection-sub" class="metric-sub"></div>
+                </div>
+                <div class="metric-box">
+                  <div class="metric-label">処理時間</div>
+                  <div id="res-elapsed" class="metric-value">--</div>
+                  <div id="res-elapsed-sub" class="metric-sub"></div>
+                </div>
+              </div>
+              <p id="res-meta" class="info-text"></p>
+              <div id="res-diag-summary" class="info-text" style="font-size: 0.84rem;"></div>
+              <div id="res-diag-joints" class="info-text" style="font-size: 0.82rem;"></div>
+
+              <div class="btn-row" style="margin-top: 12px;">
+                <button id="btn-retry-same" type="button" class="btn-primary">範囲・囲みを変えて再分析</button>
+                <button id="btn-new-video" type="button">別の動画を選ぶ</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  `;
+
+  // DOM 要素
+  const screenSetup = root.querySelector<HTMLElement>("#screen-setup")!;
+  const screenAnalyzing = root.querySelector<HTMLElement>("#screen-analyzing")!;
+  const screenReselect = root.querySelector<HTMLElement>("#screen-reselect")!;
+  const screenResult = root.querySelector<HTMLElement>("#screen-result")!;
+
+  const fileInput = root.querySelector<HTMLInputElement>("#video-file-input")!;
+  const videoMeta = root.querySelector<HTMLElement>("#video-meta")!;
+  const videoError = root.querySelector<HTMLElement>("#video-error")!;
+  const setupCanvasArea = root.querySelector<HTMLElement>("#setup-canvas-area")!;
+  const setupCanvas = root.querySelector<HTMLCanvasElement>("#setup-canvas")!;
+  const btnClearBox = root.querySelector<HTMLButtonElement>("#btn-clear-box")!;
+
+  const btnSportSki = root.querySelector<HTMLButtonElement>("#btn-sport-ski")!;
+  const btnSportInline = root.querySelector<HTMLButtonElement>("#btn-sport-inline")!;
+  const btnTechCarving = root.querySelector<HTMLButtonElement>("#btn-tech-carving")!;
+  const btnTechRail = root.querySelector<HTMLButtonElement>("#btn-tech-rail")!;
+  const btnTechOther = root.querySelector<HTMLButtonElement>("#btn-tech-other")!;
+  const btnCapPan = root.querySelector<HTMLButtonElement>("#btn-cap-pan")!;
+  const btnCapFollow = root.querySelector<HTMLButtonElement>("#btn-cap-follow")!;
+  const btnViewSide = root.querySelector<HTMLButtonElement>("#btn-view-side")!;
+  const btnViewFront = root.querySelector<HTMLButtonElement>("#btn-view-front")!;
+  const btnViewBack = root.querySelector<HTMLButtonElement>("#btn-view-back")!;
+  const fieldDirection = root.querySelector<HTMLElement>("#field-direction")!;
+  const btnDirRight = root.querySelector<HTMLButtonElement>("#btn-dir-right")!;
+  const btnDirLeft = root.querySelector<HTMLButtonElement>("#btn-dir-left")!;
+
+  const inputStartSec = root.querySelector<HTMLInputElement>("#input-start-sec")!;
+  const inputEndSec = root.querySelector<HTMLInputElement>("#input-end-sec")!;
+  const sliderStartSec = root.querySelector<HTMLInputElement>("#slider-start-sec")!;
+  const btnFps30 = root.querySelector<HTMLButtonElement>("#btn-fps-30")!;
+  const btnFps15 = root.querySelector<HTMLButtonElement>("#btn-fps-15")!;
+  const btnCrop15 = root.querySelector<HTMLButtonElement>("#btn-crop-15")!;
+  const btnCrop20 = root.querySelector<HTMLButtonElement>("#btn-crop-20")!;
+  const btnCrop25 = root.querySelector<HTMLButtonElement>("#btn-crop-25")!;
+  const btnCrop30 = root.querySelector<HTMLButtonElement>("#btn-crop-30")!;
+  const btnModelVitpose = root.querySelector<HTMLButtonElement>("#btn-model-vitpose")!;
+  const btnModelFull = root.querySelector<HTMLButtonElement>("#btn-model-full")!;
+  const btnModelHeavy = root.querySelector<HTMLButtonElement>("#btn-model-heavy")!;
+  const btnStartAnalysis = root.querySelector<HTMLButtonElement>("#btn-start-analysis")!;
+  const startHint = root.querySelector<HTMLElement>("#start-hint")!;
+
+  const analyzeStatus = root.querySelector<HTMLElement>("#analyze-status")!;
+  const analyzeProgressFill = root.querySelector<HTMLElement>("#analyze-progress-fill")!;
+  const analyzeCanvas = root.querySelector<HTMLCanvasElement>("#analyze-canvas")!;
+  const btnCancelAnalysis = root.querySelector<HTMLButtonElement>("#btn-cancel-analysis")!;
+
+  const reselectMessage = root.querySelector<HTMLElement>("#reselect-message")!;
+  const reselectCanvas = root.querySelector<HTMLCanvasElement>("#reselect-canvas")!;
+  const btnResumeAnalysis = root.querySelector<HTMLButtonElement>("#btn-resume-analysis")!;
+  const btnStopFromReselect = root.querySelector<HTMLButtonElement>("#btn-stop-from-reselect")!;
+
+  const rollPickBanner = root.querySelector<HTMLElement>("#roll-pick-banner")!;
+  const resultCanvas = root.querySelector<HTMLCanvasElement>("#result-canvas")!;
+  const resultSeek = root.querySelector<HTMLInputElement>("#result-seek")!;
+  const resultFrameInfo = root.querySelector<HTMLElement>("#result-frame-info")!;
+  const btnPrevFrame = root.querySelector<HTMLButtonElement>("#btn-prev-frame")!;
+  const btnPlayPause = root.querySelector<HTMLButtonElement>("#btn-play-pause")!;
+  const btnNextFrame = root.querySelector<HTMLButtonElement>("#btn-next-frame")!;
+  const btnSpeed025 = root.querySelector<HTMLButtonElement>("#btn-speed-025")!;
+  const btnSpeed050 = root.querySelector<HTMLButtonElement>("#btn-speed-050")!;
+  const btnSpeed100 = root.querySelector<HTMLButtonElement>("#btn-speed-100")!;
+  const chkShowCrop = root.querySelector<HTMLInputElement>("#chk-show-crop")!;
+  const chkShowLabels = root.querySelector<HTMLInputElement>("#chk-show-labels")!;
+
+  const chartTitle = root.querySelector<HTMLElement>("#chart-title")!;
+  const metricsChart = root.querySelector<HTMLCanvasElement>("#metrics-chart")!;
+  const chartNote = root.querySelector<HTMLElement>("#chart-note")!;
+
+  const resViewNote = root.querySelector<HTMLElement>("#res-view-note")!;
+  const resSummaryTable = root.querySelector<HTMLElement>("#res-summary-table")!;
+  const resLowWarning = root.querySelector<HTMLElement>("#res-low-warning")!;
+
+  const turnHelpText = root.querySelector<HTMLElement>("#turn-help-text")!;
+  const turnListEl = root.querySelector<HTMLElement>("#turn-list")!;
+  const btnAddTurnLeft = root.querySelector<HTMLButtonElement>("#btn-add-turn-left")!;
+  const btnAddTurnRight = root.querySelector<HTMLButtonElement>("#btn-add-turn-right")!;
+  const inputTurnStart = root.querySelector<HTMLInputElement>("#input-turn-start")!;
+  const inputTurnEnd = root.querySelector<HTMLInputElement>("#input-turn-end")!;
+  const btnSetTurnStart = root.querySelector<HTMLButtonElement>("#btn-set-turn-start")!;
+  const btnSetTurnEnd = root.querySelector<HTMLButtonElement>("#btn-set-turn-end")!;
+  const btnAddTurnSubmit = root.querySelector<HTMLButtonElement>("#btn-add-turn-submit")!;
+
+  const cardRollRef = root.querySelector<HTMLElement>("#card-roll-ref")!;
+  const btnToggleRollPick = root.querySelector<HTMLButtonElement>("#btn-toggle-roll-pick")!;
+  const rollRefList = root.querySelector<HTMLElement>("#roll-ref-list")!;
+
+  const inputSwapStart = root.querySelector<HTMLInputElement>("#input-swap-start")!;
+  const inputSwapEnd = root.querySelector<HTMLInputElement>("#input-swap-end")!;
+  const btnSetSwapStart = root.querySelector<HTMLButtonElement>("#btn-set-swap-start")!;
+  const btnSetSwapEnd = root.querySelector<HTMLButtonElement>("#btn-set-swap-end")!;
+  const btnSwapAllRange = root.querySelector<HTMLButtonElement>("#btn-swap-all-range")!;
+  const btnSwapApply = root.querySelector<HTMLButtonElement>("#btn-swap-apply")!;
+
+  const resDetectionRate = root.querySelector<HTMLElement>("#res-detection-rate")!;
+  const resDetectionSub = root.querySelector<HTMLElement>("#res-detection-sub")!;
+  const resElapsed = root.querySelector<HTMLElement>("#res-elapsed")!;
+  const resElapsedSub = root.querySelector<HTMLElement>("#res-elapsed-sub")!;
+  const resMeta = root.querySelector<HTMLElement>("#res-meta")!;
+  const resDiagSummary = root.querySelector<HTMLElement>("#res-diag-summary")!;
+  const resDiagJoints = root.querySelector<HTMLElement>("#res-diag-joints")!;
+  const btnRetrySame = root.querySelector<HTMLButtonElement>("#btn-retry-same")!;
+  const btnNewVideo = root.querySelector<HTMLButtonElement>("#btn-new-video")!;
+
+  // 非表示の作業用 video 要素
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+
+  const detector = new PoseDetector();
+
+  // 状態
+  let settings: CaptureSettings = loadLastSettings();
+  let currentObjectUrl: string | null = null;
+  let videoName = "";
+  let videoDuration = 0;
+  let videoWidth = 0;
+  let videoHeight = 0;
+  let startSec = 0;
+  let endSec: number = CONFIG.DEFAULT_RANGE_SEC;
+  let fps: FpsOption = CONFIG.DEFAULT_FPS;
+  let cropMultiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER;
+  let modelVariant: PoseModelVariant = "vitpose";
+  let initialBox: Rect | null = null;
+  let abortController: AbortController | null = null;
+
+  let reselectBox: Rect | null = null;
+  let reselectResolver: ((box: Rect | null) => void) | null = null;
+
+  let currentResult: Stage2Result | null = null;
+  let currentFrameIndex = 0;
+  let isPlaying = false;
+  let playbackSpeed = 0.5;
+  let playTimerId: number | null = null;
+  let isSeekingResult = false;
+  let addTurnSide: Side = "left";
+
+  // カメラ傾き ρ 指定モード（下→上の2点クリック）
+  let rollPickMode = false;
+  let rollBottomPt: Point2D | null = null;
+  let lastChartBounds = { padLeft: 46, padRight: 14, minT: 0, maxT: 1 };
+
+  // 撮影条件 UI の同期
+  function syncSettingsUI(): void {
+    btnSportSki.classList.toggle("btn-active", settings.sport === "ski");
+    btnSportInline.classList.toggle("btn-active", settings.sport === "inline");
+
+    // レールターンはインラインのみ（4.1）
+    btnTechRail.disabled = settings.sport !== "inline";
+    if (settings.sport !== "inline" && settings.technique === "rail") {
+      settings.technique = "carving";
+    }
+    btnTechCarving.classList.toggle("btn-active", settings.technique === "carving");
+    btnTechRail.classList.toggle("btn-active", settings.technique === "rail");
+    btnTechOther.classList.toggle("btn-active", settings.technique === "other");
+
+    btnCapPan.classList.toggle("btn-active", settings.capture === "pan");
+    btnCapFollow.classList.toggle("btn-active", settings.capture === "follow");
+
+    btnViewSide.classList.toggle("btn-active", settings.view === "side");
+    btnViewFront.classList.toggle("btn-active", settings.view === "front");
+    btnViewBack.classList.toggle("btn-active", settings.view === "back");
+
+    fieldDirection.classList.toggle("hidden", settings.view !== "side");
+    btnDirRight.classList.toggle("btn-active", settings.direction !== "toLeft");
+    btnDirLeft.classList.toggle("btn-active", settings.direction === "toLeft");
+
+    saveLastSettings(settings);
+  }
+
+  btnSportSki.addEventListener("click", () => {
+    settings.sport = "ski" as Sport;
+    syncSettingsUI();
+  });
+  btnSportInline.addEventListener("click", () => {
+    settings.sport = "inline" as Sport;
+    syncSettingsUI();
+  });
+  btnTechCarving.addEventListener("click", () => {
+    settings.technique = "carving" as Technique;
+    syncSettingsUI();
+  });
+  btnTechRail.addEventListener("click", () => {
+    if (settings.sport !== "inline") return;
+    settings.technique = "rail" as Technique;
+    syncSettingsUI();
+  });
+  btnTechOther.addEventListener("click", () => {
+    settings.technique = "other" as Technique;
+    syncSettingsUI();
+  });
+  btnCapPan.addEventListener("click", () => {
+    settings.capture = "pan" as CaptureType;
+    syncSettingsUI();
+  });
+  btnCapFollow.addEventListener("click", () => {
+    settings.capture = "follow" as CaptureType;
+    // 4.1 追い撮りを選んだら、向きは「後ろ」を初期値にする
+    settings.view = "back";
+    syncSettingsUI();
+  });
+  btnViewSide.addEventListener("click", () => {
+    settings.view = "side" as ViewType;
+    syncSettingsUI();
+  });
+  btnViewFront.addEventListener("click", () => {
+    settings.view = "front" as ViewType;
+    syncSettingsUI();
+  });
+  btnViewBack.addEventListener("click", () => {
+    settings.view = "back" as ViewType;
+    syncSettingsUI();
+  });
+  btnDirRight.addEventListener("click", () => {
+    settings.direction = "toRight" as Direction;
+    syncSettingsUI();
+  });
+  btnDirLeft.addEventListener("click", () => {
+    settings.direction = "toLeft" as Direction;
+    syncSettingsUI();
+  });
+  syncSettingsUI();
+
+  function showScreen(mode: ScreenMode): void {
+    stopPlayback();
+    exitRollPickMode();
+    screenSetup.classList.toggle("hidden", mode !== "setup");
+    screenAnalyzing.classList.toggle("hidden", mode !== "analyzing");
+    screenReselect.classList.toggle("hidden", mode !== "reselect");
+    screenResult.classList.toggle("hidden", mode !== "result");
+  }
+
+  function updateStartButton(): void {
+    const ready = videoDuration > 0 && initialBox !== null && endSec > startSec;
+    btnStartAnalysis.disabled = !ready;
+    if (videoDuration <= 0) {
+      startHint.textContent = "動画を選ぶと開始位置と囲みを設定できます。";
+    } else if (!initialBox) {
+      startHint.textContent = "最初のコマで滑走者を四角く囲むと開始できます。";
+    } else {
+      const dur = (endSec - startSec).toFixed(1);
+      startHint.textContent = `選択範囲 ${dur}秒（約${Math.round(
+        (endSec - startSec) * fps
+      )}コマ）を分析します。`;
+    }
+  }
+
+  function clientToCanvasCoords(
+    canvas: HTMLCanvasElement,
+    clientX: number,
+    clientY: number
+  ): Point2D {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / Math.max(rect.width, 1);
+    const scaleY = canvas.height / Math.max(rect.height, 1);
+    return {
+      x: Math.max(0, Math.min(canvas.width, (clientX - rect.left) * scaleX)),
+      y: Math.max(0, Math.min(canvas.height, (clientY - rect.top) * scaleY)),
+    };
+  }
+
+  function bindBoxSelector(
+    canvas: HTMLCanvasElement,
+    onBoxChange: (box: Rect | null) => void,
+    redrawBase: () => void
+  ): void {
+    let dragging = false;
+    let startPt: Point2D | null = null;
+
+    const renderWithBox = (box: Rect | null) => {
+      redrawBase();
+      if (box) {
+        const ctx = canvas.getContext("2d")!;
+        drawSelectionBox(ctx, box, canvas.width, canvas.height);
+      }
+    };
+
+    canvas.addEventListener("pointerdown", (e) => {
+      if (canvas.width <= 0 || canvas.height <= 0) return;
+      canvas.setPointerCapture(e.pointerId);
+      dragging = true;
+      startPt = clientToCanvasCoords(canvas, e.clientX, e.clientY);
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!dragging || !startPt) return;
+      const cur = clientToCanvasCoords(canvas, e.clientX, e.clientY);
+      renderWithBox({
+        x: Math.min(startPt.x, cur.x),
+        y: Math.min(startPt.y, cur.y),
+        width: Math.abs(cur.x - startPt.x),
+        height: Math.abs(cur.y - startPt.y),
+      });
+    });
+
+    const finishDrag = (e: PointerEvent) => {
+      if (!dragging || !startPt) return;
+      dragging = false;
+      const cur = clientToCanvasCoords(canvas, e.clientX, e.clientY);
+      const width = Math.abs(cur.x - startPt.x);
+      const height = Math.abs(cur.y - startPt.y);
+      const minSize = Math.max(12, Math.min(canvas.width, canvas.height) * 0.03);
+      if (width >= minSize && height >= minSize) {
+        const box: Rect = {
+          x: Math.min(startPt.x, cur.x),
+          y: Math.min(startPt.y, cur.y),
+          width,
+          height,
+        };
+        renderWithBox(box);
+        onBoxChange(box);
+      } else {
+        renderWithBox(null);
+        onBoxChange(null);
+      }
+      startPt = null;
+    };
+
+    canvas.addEventListener("pointerup", finishDrag);
+    canvas.addEventListener("pointercancel", () => {
+      dragging = false;
+      startPt = null;
+    });
+  }
+
+  function drawSetupFrame(): void {
+    if (videoWidth <= 0 || videoHeight <= 0) return;
+    setupCanvas.width = videoWidth;
+    setupCanvas.height = videoHeight;
+    const ctx = setupCanvas.getContext("2d")!;
+    ctx.drawImage(video, 0, 0, videoWidth, videoHeight);
+    if (initialBox) {
+      drawSelectionBox(ctx, initialBox, videoWidth, videoHeight);
+    }
+  }
+
+  function drawReselectFrame(): void {
+    if (videoWidth <= 0 || videoHeight <= 0) return;
+    reselectCanvas.width = videoWidth;
+    reselectCanvas.height = videoHeight;
+    const ctx = reselectCanvas.getContext("2d")!;
+    ctx.drawImage(video, 0, 0, videoWidth, videoHeight);
+    if (reselectBox) {
+      drawSelectionBox(ctx, reselectBox, videoWidth, videoHeight);
+    }
+  }
+
+  bindBoxSelector(
+    setupCanvas,
+    (box) => {
+      initialBox = box;
+      updateStartButton();
+    },
+    () => {
+      const ctx = setupCanvas.getContext("2d")!;
+      ctx.drawImage(video, 0, 0, videoWidth, videoHeight);
+    }
+  );
+
+  bindBoxSelector(
+    reselectCanvas,
+    (box) => {
+      reselectBox = box;
+      btnResumeAnalysis.disabled = box === null;
+    },
+    () => {
+      const ctx = reselectCanvas.getContext("2d")!;
+      ctx.drawImage(video, 0, 0, videoWidth, videoHeight);
+    }
+  );
+
+  // 動画ファイル選択
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+
+    videoError.classList.add("hidden");
+    videoError.textContent = "";
+    initialBox = null;
+
+    if (currentObjectUrl) {
+      URL.revokeObjectURL(currentObjectUrl);
+    }
+    currentObjectUrl = URL.createObjectURL(file);
+    videoName = file.name;
+    video.src = currentObjectUrl;
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onLoaded = () => {
+          cleanup();
+          resolve();
+        };
+        const onErr = () => {
+          cleanup();
+          reject(new Error("load failed"));
+        };
+        const cleanup = () => {
+          video.removeEventListener("loadeddata", onLoaded);
+          video.removeEventListener("error", onErr);
+        };
+        video.addEventListener("loadeddata", onLoaded, { once: true });
+        video.addEventListener("error", onErr, { once: true });
+        video.load();
+      });
+
+      if (
+        !Number.isFinite(video.duration) ||
+        video.duration <= 0 ||
+        video.videoWidth <= 0 ||
+        video.videoHeight <= 0
+      ) {
+        throw new Error("invalid video metadata");
+      }
+
+      videoDuration = video.duration;
+      videoWidth = video.videoWidth;
+      videoHeight = video.videoHeight;
+
+      startSec = 0;
+      endSec = Math.min(videoDuration, CONFIG.DEFAULT_RANGE_SEC);
+
+      inputStartSec.disabled = false;
+      inputEndSec.disabled = false;
+      sliderStartSec.disabled = false;
+
+      inputStartSec.max = videoDuration.toFixed(1);
+      inputEndSec.max = videoDuration.toFixed(1);
+      sliderStartSec.max = Math.max(0, videoDuration - 0.5).toFixed(1);
+
+      inputStartSec.value = startSec.toFixed(1);
+      inputEndSec.value = endSec.toFixed(1);
+      sliderStartSec.value = startSec.toFixed(1);
+
+      videoMeta.textContent = `${videoName}（${videoWidth}×${videoHeight}、${videoDuration.toFixed(
+        1
+      )}秒）`;
+
+      setupCanvasArea.classList.remove("hidden");
+      await seekVideo(video, startSec);
+      drawSetupFrame();
+      updateStartButton();
+    } catch {
+      videoDuration = 0;
+      videoWidth = 0;
+      videoHeight = 0;
+      setupCanvasArea.classList.add("hidden");
+      videoError.textContent =
+        "この形式は開けません。MP4（H.264）に変換してください";
+      videoError.classList.remove("hidden");
+      updateStartButton();
+    }
+  });
+
+  async function syncRange(changed: "start" | "end"): Promise<void> {
+    if (videoDuration <= 0) return;
+
+    let s = parseFloat(inputStartSec.value);
+    let e = parseFloat(inputEndSec.value);
+    if (!Number.isFinite(s)) s = 0;
+    if (!Number.isFinite(e)) e = Math.min(videoDuration, s + CONFIG.DEFAULT_RANGE_SEC);
+
+    s = Math.max(0, Math.min(videoDuration - 0.2, s));
+    e = Math.max(0.2, Math.min(videoDuration, e));
+
+    if (changed === "start") {
+      if (e <= s) e = Math.min(videoDuration, s + CONFIG.DEFAULT_RANGE_SEC);
+      if (e - s > CONFIG.MAX_RANGE_SEC) e = Math.min(videoDuration, s + CONFIG.MAX_RANGE_SEC);
+    } else {
+      if (e <= s) s = Math.max(0, e - CONFIG.DEFAULT_RANGE_SEC);
+      if (e - s > CONFIG.MAX_RANGE_SEC) s = Math.max(0, e - CONFIG.MAX_RANGE_SEC);
+    }
+
+    startSec = Number(s.toFixed(2));
+    endSec = Number(e.toFixed(2));
+    inputStartSec.value = startSec.toFixed(1);
+    inputEndSec.value = endSec.toFixed(1);
+    sliderStartSec.value = startSec.toFixed(1);
+
+    if (changed === "start") {
+      initialBox = null;
+      await seekVideo(video, startSec);
+      drawSetupFrame();
+    }
+    updateStartButton();
+  }
+
+  inputStartSec.addEventListener("change", () => void syncRange("start"));
+  inputEndSec.addEventListener("change", () => void syncRange("end"));
+  sliderStartSec.addEventListener("input", () => {
+    inputStartSec.value = sliderStartSec.value;
+    void syncRange("start");
+  });
+
+  btnClearBox.addEventListener("click", () => {
+    initialBox = null;
+    drawSetupFrame();
+    updateStartButton();
+  });
+
+  btnFps30.addEventListener("click", () => {
+    fps = 30;
+    btnFps30.classList.add("btn-active");
+    btnFps15.classList.remove("btn-active");
+    updateStartButton();
+  });
+  btnFps15.addEventListener("click", () => {
+    fps = 15;
+    btnFps15.classList.add("btn-active");
+    btnFps30.classList.remove("btn-active");
+    updateStartButton();
+  });
+
+  function setCropMultiplier(val: number, activeBtn: HTMLButtonElement): void {
+    cropMultiplier = val;
+    for (const btn of [btnCrop15, btnCrop20, btnCrop25, btnCrop30]) {
+      btn.classList.toggle("btn-active", btn === activeBtn);
+    }
+  }
+  btnCrop15.addEventListener("click", () => setCropMultiplier(1.5, btnCrop15));
+  btnCrop20.addEventListener("click", () => setCropMultiplier(2.0, btnCrop20));
+  btnCrop25.addEventListener("click", () => setCropMultiplier(2.5, btnCrop25));
+  btnCrop30.addEventListener("click", () => setCropMultiplier(3.0, btnCrop30));
+
+  function setModelVariant(
+    variant: PoseModelVariant,
+    activeBtn: HTMLButtonElement
+  ): void {
+    modelVariant = variant;
+    for (const btn of [btnModelVitpose, btnModelFull, btnModelHeavy]) {
+      btn.classList.toggle("btn-active", btn === activeBtn);
+    }
+  }
+  btnModelVitpose.addEventListener("click", () =>
+    setModelVariant("vitpose", btnModelVitpose)
+  );
+  btnModelFull.addEventListener("click", () =>
+    setModelVariant("full", btnModelFull)
+  );
+  btnModelHeavy.addEventListener("click", () =>
+    setModelVariant("heavy", btnModelHeavy)
+  );
+
+  btnResumeAnalysis.addEventListener("click", () => {
+    if (!reselectBox || !reselectResolver) return;
+    const chosen = reselectBox;
+    const resolver = reselectResolver;
+    reselectResolver = null;
+    reselectBox = null;
+    showScreen("analyzing");
+    resolver(chosen);
+  });
+
+  btnStopFromReselect.addEventListener("click", () => {
+    if (!reselectResolver) return;
+    const resolver = reselectResolver;
+    reselectResolver = null;
+    reselectBox = null;
+    resolver(null);
+  });
+
+  function askUserToReselect(timeSec: number): Promise<Rect | null> {
+    reselectBox = null;
+    btnResumeAnalysis.disabled = true;
+    reselectMessage.textContent = `${timeSec.toFixed(
+      2
+    )}秒付近で${CONFIG.MAX_CONSECUTIVE_MISSES}コマ続けて検出できませんでした。滑走者を四角く囲み直してください。`;
+    showScreen("reselect");
+    drawReselectFrame();
+    return new Promise<Rect | null>((resolve) => {
+      reselectResolver = resolve;
+    });
+  }
+
+  /**
+   * 骨格データから 4.5 整理 → 5章 指標計算 → ターン集計 までを一括で再計算する。
+   */
+  function recomputeAnalysis(
+    rawFrames: PoseFrame[],
+    rollRefs: RollRef[],
+    existingTurns: Turn[] | null,
+    reDetectTurns: boolean
+  ): void {
+    if (!currentResult) return;
+    const smoothedFrames = cleanAndSmoothPoseFrames(rawFrames, currentResult.fps);
+    const frameMetrics = computeAllFrameMetrics(
+      smoothedFrames,
+      currentResult.settings,
+      rollRefs
+    );
+
+    let baseTurns: Turn[];
+    if (reDetectTurns) {
+      baseTurns =
+        currentResult.settings.view === "side" ? [] : detectTurns(frameMetrics);
+    } else {
+      baseTurns = existingTurns ?? currentResult.turns;
+    }
+
+    const turns = populateTurnValues(
+      baseTurns,
+      smoothedFrames,
+      frameMetrics,
+      currentResult.settings
+    );
+    const summary = summarizeTurns(turns);
+    const turnDurationSummary = summarizeTurnDurations(turns);
+    const kneeSummary = summarizeKneeAngles(turns);
+    const detectionRate = computeDetectionRate(
+      rawFrames,
+      frameMetrics,
+      currentResult.settings.view
+    );
+
+    currentResult = {
+      ...currentResult,
+      rawFrames,
+      smoothedFrames,
+      rollRefs,
+      frameMetrics,
+      turns,
+      summary,
+      turnDurationSummary,
+      kneeSummary,
+      detectionRate,
+    };
+
+    refreshResultUI();
+  }
+
+  // 分析実行
+  btnStartAnalysis.addEventListener("click", async () => {
+    if (!initialBox || videoDuration <= 0) return;
+
+    showScreen("analyzing");
+    analyzeProgressFill.style.width = "0%";
+    analyzeStatus.textContent = "骨格検出モデルを読み込んでいます…";
+
+    abortController = new AbortController();
+    const signal = abortController.signal;
+
+    try {
+      await detector.init(modelVariant, (msg) => {
+        analyzeStatus.textContent = msg;
+      });
+    } catch (err) {
+      showScreen("setup");
+      videoError.textContent = `モデルの読み込みに失敗しました: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      videoError.classList.remove("hidden");
+      return;
+    }
+
+    const timestamps = buildFrameTimestamps(startSec, endSec, fps);
+    const rawFrames: PoseFrame[] = [];
+    let currentCrop = expandInitialRect(initialBox, videoWidth, videoHeight);
+    let consecutiveMisses = 0;
+    let detectedCount = 0;
+    let cancelled = false;
+
+    analyzeCanvas.width = videoWidth;
+    analyzeCanvas.height = videoHeight;
+    const analyzeCtx = analyzeCanvas.getContext("2d")!;
+
+    const startTimeMs = performance.now();
+
+    for (let i = 0; i < timestamps.length; i++) {
+      if (signal.aborted) {
+        cancelled = true;
+        break;
+      }
+
+      const t = timestamps[i];
+      try {
+        await seekVideo(video, t, signal);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          cancelled = true;
+          break;
+        }
+        throw err;
+      }
+
+      let outcome = await detector.detectInCrop(video, currentCrop);
+
+      if (outcome.landmarks === null) {
+        consecutiveMisses++;
+      } else {
+        consecutiveMisses = 0;
+      }
+
+      if (consecutiveMisses >= CONFIG.MAX_CONSECUTIVE_MISSES) {
+        const newBox = await askUserToReselect(t);
+        if (!newBox) {
+          cancelled = true;
+          break;
+        }
+        currentCrop = expandInitialRect(newBox, videoWidth, videoHeight);
+        consecutiveMisses = 0;
+        outcome = await detector.detectInCrop(video, currentCrop);
+      }
+
+      if (outcome.hasAllRequiredJoints) {
+        detectedCount++;
+      }
+
+      rawFrames.push({
+        t,
+        landmarks: outcome.landmarks,
+        cropRect: { ...currentCrop },
+        hasAllRequiredJoints: outcome.hasAllRequiredJoints,
+        rejectReason: outcome.rejectReason,
+      });
+
+      if (outcome.landmarks) {
+        const nextCrop = computeNextCropRect(
+          currentCrop,
+          outcome.landmarks,
+          videoWidth,
+          videoHeight,
+          cropMultiplier
+        );
+        if (nextCrop) {
+          currentCrop = nextCrop;
+        }
+      }
+
+      const done = i + 1;
+      const pct = Math.round((done / timestamps.length) * 100);
+      const elapsedSec = (performance.now() - startTimeMs) / 1000;
+      const liveRate = Math.round((detectedCount / done) * 100);
+
+      analyzeProgressFill.style.width = `${pct}%`;
+      analyzeStatus.textContent = `${done} / ${timestamps.length} コマ (${pct}%) ・ 経過 ${elapsedSec.toFixed(
+        1
+      )}秒 ・ 検出率 ${liveRate}%`;
+
+      analyzeCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
+      drawSkeletonOverlay(analyzeCtx, outcome.landmarks, currentCrop, {
+        showCrop: true,
+        showLabels: false,
+        videoWidth,
+        videoHeight,
+      });
+
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    const elapsedMs = performance.now() - startTimeMs;
+    abortController = null;
+
+    if (rawFrames.length === 0) {
+      showScreen("setup");
+      return;
+    }
+
+    const smoothedFrames = cleanAndSmoothPoseFrames(rawFrames, fps);
+    const rollRefs: RollRef[] = [];
+    const frameMetrics = computeAllFrameMetrics(smoothedFrames, settings, rollRefs);
+    const autoTurns = settings.view === "side" ? [] : detectTurns(frameMetrics);
+    const turns = populateTurnValues(autoTurns, smoothedFrames, frameMetrics, settings);
+    const summary = summarizeTurns(turns);
+    const turnDurationSummary = summarizeTurnDurations(turns);
+    const kneeSummary = summarizeKneeAngles(turns);
+    const detectionRate = computeDetectionRate(rawFrames, frameMetrics, settings.view);
+
+    currentResult = {
+      videoName,
+      videoWidth,
+      videoHeight,
+      settings: { ...settings },
+      range: { startSec, endSec: rawFrames[rawFrames.length - 1].t },
+      fps,
+      rawFrames,
+      smoothedFrames,
+      rollRefs,
+      frameMetrics,
+      turns,
+      summary,
+      turnDurationSummary,
+      kneeSummary,
+      detectionRate,
+      elapsedMs,
+      cancelled,
+      delegate: detector.delegate,
+      modelVariant,
+      cropMultiplier,
+    };
+
+    showScreen("result");
+    currentFrameIndex = 0;
+    inputSwapStart.value = currentResult.range.startSec.toFixed(2);
+    inputSwapEnd.value = currentResult.range.endSec.toFixed(2);
+    inputTurnStart.value = currentResult.range.startSec.toFixed(2);
+    inputTurnEnd.value = Math.min(
+      currentResult.range.endSec,
+      currentResult.range.startSec + 1.5
+    ).toFixed(2);
+
+    refreshResultUI();
+  });
+
+  btnCancelAnalysis.addEventListener("click", () => {
+    abortController?.abort();
+  });
+
+  // 結果画面の描画
+  function refreshResultUI(): void {
+    if (!currentResult) return;
+    const r = currentResult;
+    const isSide = r.settings.view === "side";
+
+    // 左右別の指標テーブル
+    if (isSide) {
+      resViewNote.textContent =
+        "真横の動画：利用者が付けたターン区間の中央値から ①② を計算します（真横条件外のコマは除外）。";
+      const sInner = r.summary["inner-lead"];
+      resSummaryTable.innerHTML = `
+        <table class="metrics-table">
+          <thead>
+            <tr><th>指標</th><th>左ターン</th><th>右ターン</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>① 内足の出方<br><small>（脚の長さ=1）</small></td>
+              <td class="num">${fmtNum(sInner.left.value, 2)} <small>(${sInner.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sInner.right.value, 2)} <small>(${sInner.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>② 膝の角度（左膝 / 右膝）</td>
+              <td class="num">左膝 ${fmtNum(r.kneeSummary.left.value, 1, "°")}</td>
+              <td class="num">右膝 ${fmtNum(r.kneeSummary.right.value, 1, "°")}</td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+    } else {
+      const hasRoll = r.settings.capture === "pan" && r.rollRefs.length > 0;
+      resViewNote.textContent =
+        "内足の前後は、真横の動画で測れます。" +
+        (hasRoll
+          ? " ⑥脚の傾きは指定された基準線 ρ で補正済みです。"
+          : " ⑥脚の傾きはカメラの傾きを含む参考値です。");
+
+      const sOuter = r.summary["outer-extend"];
+      const sAng = r.summary.angulation;
+      const sShin = r.summary.shin;
+      const sDur = r.turnDurationSummary;
+
+      resSummaryTable.innerHTML = `
+        <table class="metrics-table">
+          <thead>
+            <tr><th>指標</th><th>左ターン</th><th>右ターン</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>③ 外足の伸び</td>
+              <td class="num">${fmtNum(sOuter.left.value, 2)} <small>(${sOuter.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sOuter.right.value, 2)} <small>(${sOuter.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>④ くの字の角度</td>
+              <td class="num">${fmtNum(sAng.left.value, 1, "°")} <small>(${sAng.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sAng.right.value, 1, "°")} <small>(${sAng.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>⑤ すねの角度差</td>
+              <td class="num">${fmtNum(sShin.left.value, 1, "°")} <small>(${sShin.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sShin.right.value, 1, "°")} <small>(${sShin.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>⑦ ターンの長さ</td>
+              <td class="num">${fmtNum(sDur.left.value, 2, "秒")} <small>(${sDur.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sDur.right.value, 2, "秒")} <small>(${sDur.right.turns}T)</small></td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+    }
+
+    // 検出率・処理時間
+    const detectedFrames = r.rawFrames.filter((f) => f.hasAllRequiredJoints).length;
+    resDetectionRate.textContent = `${(r.detectionRate * 100).toFixed(1)}%`;
+    resDetectionSub.textContent = `${detectedFrames} / ${r.rawFrames.length} コマ`;
+    resElapsed.textContent = `${(r.elapsedMs / 1000).toFixed(1)}秒`;
+    resElapsedSub.textContent = `${Math.round(
+      r.elapsedMs / r.rawFrames.length
+    )}ms / コマ（${r.delegate}）`;
+
+    const viewLabel =
+      r.settings.view === "side"
+        ? `真横(${r.settings.direction === "toLeft" ? "左へ" : "右へ"})`
+        : r.settings.view === "front"
+          ? "正面"
+          : "後ろ";
+    resMeta.textContent = `${r.videoName} ・ ${
+      r.settings.sport === "ski" ? "スキー" : "インライン"
+    } / ${
+      r.settings.capture === "pan" ? "振り撮り" : "追い撮り"
+    } / ${viewLabel} ・ ${r.fps}fps ・ ${r.modelVariant}`;
+
+    if (r.detectionRate < CONFIG.MIN_DETECTION_RATE) {
+      resLowWarning.textContent = `検出率が${Math.round(
+        CONFIG.MIN_DETECTION_RATE * 100
+      )}%未満です（5.11）。撮り直しや切り抜き倍率の見直しをお試しください。`;
+      resLowWarning.classList.remove("hidden");
+    } else {
+      resLowWarning.classList.add("hidden");
+    }
+
+    // 失敗原因の内訳
+    const partialFrames = r.rawFrames.filter(
+      (f) => f.landmarks !== null && !f.hasAllRequiredJoints
+    ).length;
+    const notDetectedFrames = r.rawFrames.filter(
+      (f) => f.landmarks === null && f.rejectReason === "notDetected"
+    ).length;
+    const hipDriftFrames = r.rawFrames.filter(
+      (f) => f.landmarks === null && f.rejectReason === "hipDrift"
+    ).length;
+    resDiagSummary.textContent = `内訳: 全8部位OK ${detectedFrames} ／ 一部欠け ${partialFrames} ／ 未検出 ${notDetectedFrames} ／ 別人判定 ${hipDriftFrames}`;
+
+    const jointLabels: [JointName, string][] = [
+      ["leftShoulder", "左肩"],
+      ["rightShoulder", "右肩"],
+      ["leftHip", "左腰"],
+      ["rightHip", "右腰"],
+      ["leftKnee", "左膝"],
+      ["rightKnee", "右膝"],
+      ["leftAnkle", "左足首"],
+      ["rightAnkle", "右足首"],
+    ];
+    const validFrames = r.rawFrames.filter((f) => f.landmarks !== null);
+    if (validFrames.length > 0) {
+      resDiagJoints.textContent =
+        "部位別欠け: " +
+        jointLabels
+          .map(
+            ([k, lbl]) =>
+              `${lbl}:${validFrames.filter((f) => f.landmarks![k] === null).length}`
+          )
+          .join(" / ");
+    } else {
+      resDiagJoints.textContent = "";
+    }
+
+    // グラフタイトル・注記
+    chartTitle.textContent = isSide
+      ? "足の前後差の推移（正=右足が前・クリックで移動）"
+      : "⑥ 脚の傾きの推移（正=右ターン・クリックで移動）";
+    chartNote.textContent = isSide
+      ? "真横に近いコマのみプロットされます。"
+      : r.settings.capture === "pan" && r.rollRefs.length > 0
+        ? `カメラの傾き ρ を ${r.rollRefs.length} 点で補正済み`
+        : "カメラの傾きを含む参考値（ρ = 0）";
+
+    // ρ 指定カード（振り撮り・正面/後ろのみ）
+    const canPickRoll = r.settings.capture === "pan" && !isSide;
+    cardRollRef.classList.toggle("hidden", !canPickRoll);
+    if (canPickRoll) {
+      renderRollRefList();
+    }
+
+    // ターン一覧
+    turnHelpText.textContent = isSide
+      ? "真横の動画では自動検出されないため、下のフォームから各ターン（左／右）を追加してください。"
+      : `自動検出 ${r.turns.filter((t) => t.source === "auto").length} ターン。誤検出があれば左右切替・削除・手動追加できます。`;
+    renderTurnList();
+
+    resultSeek.min = "0";
+    resultSeek.max = String(Math.max(0, r.smoothedFrames.length - 1));
+    void renderResultFrame(currentFrameIndex);
+  }
+
+  function renderTurnList(): void {
+    if (!currentResult) return;
+    const r = currentResult;
+    const isSide = r.settings.view === "side";
+
+    if (r.turns.length === 0) {
+      turnListEl.innerHTML = `<p class="info-text">ターンがありません。</p>`;
+      return;
+    }
+
+    turnListEl.innerHTML = r.turns
+      .map((turn, idx) => {
+        const badgeClass = !turn.measurable
+          ? "turn-badge-muted"
+          : turn.side === "right"
+            ? "turn-badge-right"
+            : "turn-badge-left";
+        const sideText = turn.side === "right" ? "右ターン" : "左ターン";
+        const dur = (turn.durationSec ?? turn.endSec - turn.startSec).toFixed(2);
+        const srcText = turn.source === "auto" ? "自動" : "手動";
+
+        let detail = "";
+        if (!turn.measurable) {
+          detail = "測定不可（欠損が20%超または境界が欠損）";
+        } else if (isSide) {
+          detail = `①内足:${fmtNum(turn.values["inner-lead"], 2)} ／ ②左膝:${fmtNum(
+            turn.kneeLeft,
+            0,
+            "°"
+          )}・右膝:${fmtNum(turn.kneeRight, 0, "°")}`;
+        } else {
+          detail = `③伸び:${fmtNum(turn.values["outer-extend"], 2)} ／ ④くの字:${fmtNum(
+            turn.values.angulation,
+            1,
+            "°"
+          )} ／ ⑤すね差:${fmtNum(turn.values.shin, 1, "°")}`;
+        }
+
+        return `
+          <div class="turn-item" data-turn-idx="${idx}">
+            <div class="turn-item-header">
+              <span>
+                <span class="turn-badge ${badgeClass}">#${idx + 1} ${sideText}</span>
+                <strong>${turn.startSec.toFixed(2)}〜${turn.endSec.toFixed(2)}秒</strong>
+                （${dur}秒・${srcText}）
+              </span>
+            </div>
+            <div class="info-text" style="margin: 4px 0 0 0;">${detail}</div>
+            <div class="turn-item-actions">
+              <button type="button" data-action="jump" data-idx="${idx}">場面を見る</button>
+              <button type="button" data-action="flip" data-idx="${idx}">左右を切替</button>
+              <button type="button" data-action="delete" data-idx="${idx}">削除</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  turnListEl.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement;
+    const btn = target.closest<HTMLButtonElement>("button[data-action]");
+    if (!btn || !currentResult) return;
+
+    const action = btn.dataset.action;
+    const idx = parseInt(btn.dataset.idx ?? "-1", 10);
+    if (idx < 0 || idx >= currentResult.turns.length) return;
+
+    if (action === "jump") {
+      stopPlayback();
+      const turn = currentResult.turns[idx];
+      const midT = (turn.startSec + turn.endSec) / 2;
+      const nearest = findNearestFrameIndex(midT);
+      void renderResultFrame(nearest);
+    } else if (action === "flip") {
+      const updated = currentResult.turns.map((t, i) =>
+        i === idx
+          ? {
+              ...t,
+              side: (t.side === "right" ? "left" : "right") as Side,
+              source: "manual" as const,
+            }
+          : t
+      );
+      recomputeAnalysis(
+        currentResult.rawFrames,
+        currentResult.rollRefs,
+        updated,
+        false
+      );
+    } else if (action === "delete") {
+      const updated = currentResult.turns.filter((_, i) => i !== idx);
+      recomputeAnalysis(
+        currentResult.rawFrames,
+        currentResult.rollRefs,
+        updated,
+        false
+      );
+    }
+  });
+
+  // ターン手動追加
+  btnAddTurnLeft.addEventListener("click", () => {
+    addTurnSide = "left";
+    btnAddTurnLeft.classList.add("btn-active");
+    btnAddTurnRight.classList.remove("btn-active");
+  });
+  btnAddTurnRight.addEventListener("click", () => {
+    addTurnSide = "right";
+    btnAddTurnRight.classList.add("btn-active");
+    btnAddTurnLeft.classList.remove("btn-active");
+  });
+  btnSetTurnStart.addEventListener("click", () => {
+    if (!currentResult) return;
+    const t = currentResult.smoothedFrames[currentFrameIndex]?.t ?? 0;
+    inputTurnStart.value = t.toFixed(2);
+  });
+  btnSetTurnEnd.addEventListener("click", () => {
+    if (!currentResult) return;
+    const t = currentResult.smoothedFrames[currentFrameIndex]?.t ?? 0;
+    inputTurnEnd.value = t.toFixed(2);
+  });
+  btnAddTurnSubmit.addEventListener("click", () => {
+    if (!currentResult) return;
+    const s = parseFloat(inputTurnStart.value);
+    const e = parseFloat(inputTurnEnd.value);
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return;
+    const newTurn: Turn = {
+      side: addTurnSide,
+      startSec: s,
+      endSec: e,
+      source: "manual",
+      measurable: true,
+      values: {},
+    };
+    const updated = [...currentResult.turns, newTurn].sort(
+      (a, b) => a.startSec - b.startSec
+    );
+    recomputeAnalysis(
+      currentResult.rawFrames,
+      currentResult.rollRefs,
+      updated,
+      false
+    );
+  });
+
+  // カメラ傾き ρ 指定（5.8）
+  function exitRollPickMode(): void {
+    rollPickMode = false;
+    rollBottomPt = null;
+    rollPickBanner.classList.add("hidden");
+    btnToggleRollPick.textContent = "この時刻で垂直の基準線を指定する";
+    btnToggleRollPick.classList.remove("btn-primary");
+  }
+
+  function renderRollRefList(): void {
+    if (!currentResult) return;
+    if (currentResult.rollRefs.length === 0) {
+      rollRefList.innerHTML = `<p class="info-text">未指定（ρ = 0 として参考値表示中）</p>`;
+      return;
+    }
+    rollRefList.innerHTML = currentResult.rollRefs
+      .map(
+        (ref, idx) =>
+          `<span class="roll-ref-chip">${ref.t.toFixed(2)}秒: ${ref.deg.toFixed(
+            1
+          )}° <button type="button" data-del-roll="${idx}">×</button></span>`
+      )
+      .join("");
+  }
+
+  rollRefList.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-del-roll]"
+    );
+    if (!btn || !currentResult) return;
+    const idx = parseInt(btn.dataset.delRoll ?? "-1", 10);
+    const updated = currentResult.rollRefs.filter((_, i) => i !== idx);
+    recomputeAnalysis(currentResult.rawFrames, updated, null, true);
+  });
+
+  btnToggleRollPick.addEventListener("click", () => {
+    if (!currentResult) return;
+    if (rollPickMode) {
+      exitRollPickMode();
+      void renderResultFrame(currentFrameIndex);
+      return;
+    }
+    stopPlayback();
+    rollPickMode = true;
+    rollBottomPt = null;
+    rollPickBanner.textContent =
+      "1点目：動画上でまっすぐ立っている物（支柱など）の「下端」をクリックしてください。";
+    rollPickBanner.classList.remove("hidden");
+    btnToggleRollPick.textContent = "基準線の指定をキャンセル";
+    btnToggleRollPick.classList.add("btn-primary");
+  });
+
+  resultCanvas.addEventListener("click", (e) => {
+    if (!rollPickMode || !currentResult) return;
+    const pt = clientToCanvasCoords(resultCanvas, e.clientX, e.clientY);
+    if (!rollBottomPt) {
+      rollBottomPt = pt;
+      rollPickBanner.textContent =
+        "2点目：同じ物の「上端」をクリックしてください。";
+      const ctx = resultCanvas.getContext("2d")!;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = "#10b981";
+      ctx.fill();
+      return;
+    }
+
+    const deg = tiltDeg(rollBottomPt, pt);
+    const t = currentResult.smoothedFrames[currentFrameIndex]?.t ?? 0;
+    const updated = [...currentResult.rollRefs, { t, deg }].sort(
+      (a, b) => a.t - b.t
+    );
+    exitRollPickMode();
+    recomputeAnalysis(currentResult.rawFrames, updated, null, true);
+  });
+
+  // 左右の入れ替え（5.3）
+  btnSetSwapStart.addEventListener("click", () => {
+    if (!currentResult) return;
+    const t = currentResult.smoothedFrames[currentFrameIndex]?.t ?? 0;
+    inputSwapStart.value = t.toFixed(2);
+  });
+  btnSetSwapEnd.addEventListener("click", () => {
+    if (!currentResult) return;
+    const t = currentResult.smoothedFrames[currentFrameIndex]?.t ?? 0;
+    inputSwapEnd.value = t.toFixed(2);
+  });
+  btnSwapAllRange.addEventListener("click", () => {
+    if (!currentResult) return;
+    inputSwapStart.value = currentResult.range.startSec.toFixed(2);
+    inputSwapEnd.value = currentResult.range.endSec.toFixed(2);
+  });
+  btnSwapApply.addEventListener("click", () => {
+    if (!currentResult) return;
+    const s = parseFloat(inputSwapStart.value);
+    const e = parseFloat(inputSwapEnd.value);
+    if (!Number.isFinite(s) || !Number.isFinite(e)) return;
+    const swapped = swapLeftRightInRange(currentResult.rawFrames, s, e);
+    const reDetect = currentResult.settings.view !== "side";
+    recomputeAnalysis(
+      swapped,
+      currentResult.rollRefs,
+      reDetect ? null : currentResult.turns,
+      reDetect
+    );
+  });
+
+  // グラフクリックで動画シーク
+  metricsChart.addEventListener("click", (e) => {
+    if (!currentResult) return;
+    const rect = metricsChart.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const plotW = Math.max(
+      1,
+      rect.width - lastChartBounds.padLeft - lastChartBounds.padRight
+    );
+    const ratio = Math.max(
+      0,
+      Math.min(1, (x - lastChartBounds.padLeft) / plotW)
+    );
+    const targetT =
+      lastChartBounds.minT +
+      ratio * (lastChartBounds.maxT - lastChartBounds.minT);
+    stopPlayback();
+    void renderResultFrame(findNearestFrameIndex(targetT));
+  });
+
+  function findNearestFrameIndex(targetT: number): number {
+    if (!currentResult || currentResult.smoothedFrames.length === 0) return 0;
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < currentResult.smoothedFrames.length; i++) {
+      const diff = Math.abs(currentResult.smoothedFrames[i].t - targetT);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  async function renderResultFrame(index: number): Promise<void> {
+    if (!currentResult || isSeekingResult) return;
+    const clamped = Math.max(
+      0,
+      Math.min(currentResult.smoothedFrames.length - 1, index)
+    );
+    currentFrameIndex = clamped;
+    resultSeek.value = String(clamped);
+
+    const frame = currentResult.smoothedFrames[clamped];
+    const fm = currentResult.frameMetrics[clamped];
+
+    isSeekingResult = true;
+    try {
+      await seekVideo(video, frame.t);
+      resultCanvas.width = currentResult.videoWidth;
+      resultCanvas.height = currentResult.videoHeight;
+      const ctx = resultCanvas.getContext("2d")!;
+      ctx.drawImage(
+        video,
+        0,
+        0,
+        currentResult.videoWidth,
+        currentResult.videoHeight
+      );
+      drawSkeletonOverlay(ctx, frame.landmarks, frame.cropRect, {
+        showCrop: chkShowCrop.checked,
+        showLabels: chkShowLabels.checked,
+        videoWidth: currentResult.videoWidth,
+        videoHeight: currentResult.videoHeight,
+      });
+
+      const metricSnippet =
+        currentResult.settings.view === "side"
+          ? `前後差:${fmtNum(fm.footGap, 2)} / 左膝:${fmtNum(
+              fm.kneeLeft,
+              0,
+              "°"
+            )} / 右膝:${fmtNum(fm.kneeRight, 0, "°")}${
+              fm.isSideAligned === false ? "（真横外）" : ""
+            }`
+          : `脚傾き:${fmtNum(fm.legLean, 1, "°")} / 伸び:${fmtNum(
+              fm.outerExtend,
+              2
+            )} / くの字:${fmtNum(fm.angulation, 1, "°")} / すね差:${fmtNum(
+              fm.shin,
+              1,
+              "°"
+            )}`;
+
+      resultFrameInfo.textContent = `コマ ${clamped + 1}/${
+        currentResult.smoothedFrames.length
+      } ・ ${frame.t.toFixed(2)}秒 ・ ${metricSnippet}`;
+
+      lastChartBounds = drawMetricsChart(metricsChart, {
+        frames: currentResult.frameMetrics,
+        turns: currentResult.turns,
+        view: currentResult.settings.view,
+        currentTimeSec: frame.t,
+      });
+    } finally {
+      isSeekingResult = false;
+    }
+  }
+
+  function stopPlayback(): void {
+    isPlaying = false;
+    if (playTimerId !== null) {
+      window.clearTimeout(playTimerId);
+      playTimerId = null;
+    }
+    btnPlayPause.textContent = "再生";
+  }
+
+  function scheduleNextFrame(): void {
+    if (!isPlaying || !currentResult) return;
+    const intervalMs = Math.max(
+      16,
+      Math.round(1000 / (currentResult.fps * playbackSpeed))
+    );
+    playTimerId = window.setTimeout(async () => {
+      if (!isPlaying || !currentResult) return;
+      const next =
+        currentFrameIndex + 1 < currentResult.smoothedFrames.length
+          ? currentFrameIndex + 1
+          : 0;
+      await renderResultFrame(next);
+      scheduleNextFrame();
+    }, intervalMs);
+  }
+
+  btnPlayPause.addEventListener("click", () => {
+    if (!currentResult) return;
+    if (isPlaying) {
+      stopPlayback();
+    } else {
+      isPlaying = true;
+      btnPlayPause.textContent = "一時停止";
+      scheduleNextFrame();
+    }
+  });
+
+  btnPrevFrame.addEventListener("click", () => {
+    stopPlayback();
+    void renderResultFrame(currentFrameIndex - 1);
+  });
+
+  btnNextFrame.addEventListener("click", () => {
+    stopPlayback();
+    void renderResultFrame(currentFrameIndex + 1);
+  });
+
+  resultSeek.addEventListener("input", () => {
+    stopPlayback();
+    void renderResultFrame(parseInt(resultSeek.value, 10));
+  });
+
+  chkShowCrop.addEventListener("change", () => {
+    void renderResultFrame(currentFrameIndex);
+  });
+  chkShowLabels.addEventListener("change", () => {
+    void renderResultFrame(currentFrameIndex);
+  });
+
+  function setSpeed(speed: number, activeBtn: HTMLButtonElement): void {
+    playbackSpeed = speed;
+    for (const btn of [btnSpeed025, btnSpeed050, btnSpeed100]) {
+      btn.classList.toggle("btn-active", btn === activeBtn);
+    }
+  }
+  btnSpeed025.addEventListener("click", () => setSpeed(0.25, btnSpeed025));
+  btnSpeed050.addEventListener("click", () => setSpeed(0.5, btnSpeed050));
+  btnSpeed100.addEventListener("click", () => setSpeed(1.0, btnSpeed100));
+
+  btnRetrySame.addEventListener("click", async () => {
+    showScreen("setup");
+    await seekVideo(video, startSec);
+    drawSetupFrame();
+    updateStartButton();
+  });
+
+  btnNewVideo.addEventListener("click", () => {
+    showScreen("setup");
+    fileInput.value = "";
+    fileInput.click();
+  });
+
+  showScreen("setup");
+}

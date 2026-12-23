@@ -26,6 +26,33 @@ export const CONFIG = {
   // 4.5 データの整理
   /** 【仮】この値未満の visibility の点は null にする */
   MIN_VISIBILITY: 0.5,
+  /** 補間する最大の欠け時間（秒）。0.1秒以下の欠けは前後を直線で結んで補う */
+  MAX_GAP_INTERPOLATE_SEC: 0.1,
+  /** 30fps 時の平滑化ウィンドウ（中央値・平均それぞれ） */
+  SMOOTH_WINDOW_30FPS: 5,
+  /** 15fps 時の平滑化ウィンドウ（中央値・平均それぞれ） */
+  SMOOTH_WINDOW_15FPS: 3,
+
+  // 5.3 真横の条件
+  /** 【仮】真横に近いコマとみなす |左肩x - 右肩x| / 胴の長さ の上限 */
+  SIDE_VIEW_SHOULDER_TORSO_RATIO_MAX: 0.25,
+  /** L(t) の中央値を取る前後ウィンドウ（秒） */
+  LEG_LENGTH_WINDOW_SEC: 0.5,
+
+  // 5.9 ターンの検出
+  /** 【仮】ターンとして数える最小の脚の傾き最大値（度） */
+  TURN_MIN_PEAK_DEG: 5,
+  /** 【仮】ターンとして数える最小の長さ（秒） */
+  TURN_MIN_DURATION_SEC: 0.4,
+  /** 【仮】区間内の null 割合がこの値を超えると測定不可 */
+  TURN_MAX_NULL_RATIO: 0.2,
+
+  // 5.10 集計
+  /** ③④⑤ の集計に使うターン中央の区間（開始〜終了割合） */
+  TURN_MID_START_RATIO: 0.3,
+  TURN_MID_END_RATIO: 0.7,
+  /** 【仮】ターンの値を出すために必要な最小有効コマ数 */
+  TURN_MIN_VALID_FRAMES: 5,
 
   // 5.11 検出率
   /** 【仮】この値未満の検出率では撮り直しを案内する */

@@ -58,21 +58,97 @@ export interface PoseFrame {
   rejectReason?: "notDetected" | "hipDrift";
 }
 
-/** 段階1の分析結果 */
-export interface Stage1Result {
+/** 8章: 1コマ分の指標 */
+export interface FrameMetrics {
+  t: number;
+  /** ①の元になる足の前後差。正なら右足が前 */
+  footGap: number | null;
+  /** ② 左膝の角度（度） */
+  kneeLeft: number | null;
+  /** ② 右膝の角度（度） */
+  kneeRight: number | null;
+  /** ⑥ 脚の傾き（度）。正なら本人の右への傾き */
+  legLean: number | null;
+  /** ③ 外足の伸び（フレーム単位の参考値） */
+  outerExtend: number | null;
+  /** ④ くの字の角度（度） */
+  angulation: number | null;
+  /** ⑤ すねの角度差（度） */
+  shin: number | null;
+  /** 真横撮影で 5.3 の条件（|左肩x-右肩x|/胴の長さ <= 0.25）を満たしているか */
+  isSideAligned?: boolean;
+}
+
+/** 8章: 1ターン分の区間と集計値 */
+export interface Turn {
+  /** ターンの向き。外足は反対側 */
+  side: Side;
+  startSec: number;
+  endSec: number;
+  source: "auto" | "manual";
+  measurable: boolean;
+  values: Partial<Record<MetricId, number>>;
+  /** ⑦ ターンの長さ（秒） */
+  durationSec?: number;
+  /** ⑥ ターン内の脚の傾き最大値（度・絶対値） */
+  peakLeanDeg?: number;
+  /** ② ターン内の膝角度（真横のみ・左右別） */
+  kneeLeft?: number;
+  kneeRight?: number;
+}
+
+/** 8章: カメラの傾き ρ の基準点 */
+export interface RollRef {
+  t: number;
+  deg: number;
+}
+
+/** 8章: 指標ごとの左右別集計 */
+export type MetricSummary = Record<
+  MetricId,
+  Record<Side, { value: number | null; turns: number }>
+>;
+
+/** 4.1 撮影条件の入力 */
+export interface CaptureSettings {
+  sport: Sport;
+  technique: Technique;
+  capture: CaptureType;
+  view: ViewType;
+  direction?: Direction;
+}
+
+/** 段階2の分析結果（段階1の骨格データ＋5章の計算結果） */
+export interface Stage2Result {
   videoName: string;
   videoWidth: number;
   videoHeight: number;
+  settings: CaptureSettings;
   range: { startSec: number; endSec: number };
   fps: FpsOption;
-  frames: PoseFrame[];
-  /** 必要な8部位がそろったコマ数 / 分析したコマ数（0〜1） */
+  /** 生の検出フレーム（左右入替や再計算の元データ） */
+  rawFrames: PoseFrame[];
+  /** 整理（補間＋平滑化）後の骨格フレーム */
+  smoothedFrames: PoseFrame[];
+  /** カメラの傾き ρ の基準点リスト（空なら⑥は参考値） */
+  rollRefs: RollRef[];
+  /** 1コマごとの指標 */
+  frameMetrics: FrameMetrics[];
+  /** 検出・編集されたターン一覧 */
+  turns: Turn[];
+  /** 左右別の集計 */
+  summary: MetricSummary;
+  /** ⑦ ターンの長さ（左右別中央値・秒） */
+  turnDurationSummary: Record<Side, { value: number | null; turns: number }>;
+  /** ② 膝の角度（真横のみ・左右別中央値・度） */
+  kneeSummary: Record<Side, { value: number | null; turns: number }>;
+  /** 必要な8部位がそろったコマ数 / 分析したコマ数（0〜1）。5.3の条件で除いたコマは失敗に数えない */
   detectionRate: number;
   /** 処理にかかった時間（ミリ秒） */
   elapsedMs: number;
   /** 途中で中止されたか */
   cancelled: boolean;
-  /** 検出に使用したバックエンド（GPU / CPU / WebGPU / WASM） */
+  /** 検出に使用したバックエンド */
   delegate: "GPU" | "CPU" | "WebGPU" | "WASM";
   /** 使用したモデル種別 */
   modelVariant: PoseModelVariant;
