@@ -68,7 +68,12 @@ function loadLastNonViewSettings(): SavedNonViewSettings {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<SavedNonViewSettings>;
     return {
-      technique: parsed.technique === "other" ? "other" : "carving",
+      technique:
+        parsed.technique === "rail"
+          ? "rail"
+          : parsed.technique === "other"
+            ? "other"
+            : "carving",
       capture: parsed.capture === "pan" ? "pan" : "follow",
       direction: parsed.direction === "toLeft" ? "toLeft" : "toRight",
     };
@@ -133,8 +138,9 @@ export function mountStage2App(root: HTMLElement): void {
 
             <div class="field">
               <label>練習内容（スキー）</label>
-              <div class="segmented">
+              <div class="segmented-3">
                 <button id="btn-tech-carving" type="button">カービング</button>
+                <button id="btn-tech-rail" type="button">レールターン</button>
                 <button id="btn-tech-other" type="button">その他</button>
               </div>
             </div>
@@ -461,6 +467,7 @@ export function mountStage2App(root: HTMLElement): void {
   const btnClearBox = root.querySelector<HTMLButtonElement>("#btn-clear-box")!;
 
   const btnTechCarving = root.querySelector<HTMLButtonElement>("#btn-tech-carving")!;
+  const btnTechRail = root.querySelector<HTMLButtonElement>("#btn-tech-rail")!;
   const btnTechOther = root.querySelector<HTMLButtonElement>("#btn-tech-other")!;
   const btnCapPan = root.querySelector<HTMLButtonElement>("#btn-cap-pan")!;
   const btnCapFollow = root.querySelector<HTMLButtonElement>("#btn-cap-follow")!;
@@ -622,6 +629,7 @@ export function mountStage2App(root: HTMLElement): void {
       "btn-active",
       nonViewSettings.technique === "carving"
     );
+    btnTechRail.classList.toggle("btn-active", nonViewSettings.technique === "rail");
     btnTechOther.classList.toggle("btn-active", nonViewSettings.technique === "other");
 
     btnCapPan.classList.toggle("btn-active", nonViewSettings.capture === "pan");
@@ -641,6 +649,10 @@ export function mountStage2App(root: HTMLElement): void {
 
   btnTechCarving.addEventListener("click", () => {
     nonViewSettings.technique = "carving" as Technique;
+    syncSettingsUI();
+  });
+  btnTechRail.addEventListener("click", () => {
+    nonViewSettings.technique = "rail" as Technique;
     syncSettingsUI();
   });
   btnTechOther.addEventListener("click", () => {
