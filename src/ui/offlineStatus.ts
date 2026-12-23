@@ -9,6 +9,19 @@ export interface OfflineReadiness {
   ready: boolean;
 }
 
+/**
+ * 以前のバージョンで作成された二重キャッシュ（hf-models-cache）を削除する。
+ * transformers.js 自身のキャッシュ（transformers-cache）は消さない。
+ */
+export async function cleanupLegacyModelCache(): Promise<void> {
+  if (typeof caches === "undefined") return;
+  try {
+    await caches.delete("hf-models-cache");
+  } catch {
+    // 無視
+  }
+}
+
 export async function checkOfflineReadiness(): Promise<OfflineReadiness> {
   let swReady = false;
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {

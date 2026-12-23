@@ -36,25 +36,9 @@ export default defineConfig(({ mode }) => {
         workbox: {
           // 設計書 2章: 大きい wasm / task を事前保存するため 40MB に引き上げる
           maximumFileSizeToCacheInBytes: 40 * 1024 * 1024,
-          globPatterns: ["**/*.{js,css,html,ico,png,svg,wasm,task}"],
+          globPatterns: ["**/*.{js,css,html,ico,png,svg,wasm,mjs,task}"],
           // MediaPipe heavy は検証用かつ大きいので事前保存から外し、full と ort-wasm を優先保存
           globIgnores: ["**/pose_landmarker_heavy.task"],
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/(huggingface\.co|.*\.hf\.co)\/.*/i,
-              handler: "CacheFirst",
-              options: {
-                cacheName: "hf-models-cache",
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-                expiration: {
-                  maxEntries: 30,
-                  maxAgeSeconds: 60 * 60 * 24 * 90,
-                },
-              },
-            },
-          ],
         },
       }),
     ],
