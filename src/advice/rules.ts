@@ -42,31 +42,94 @@ export interface BaselineCondition {
   dtype: string;
 }
 
+export interface VideoIdentity {
+  videoName: string;
+  videoSize?: number;
+  range: { startSec: number; endSec: number };
+}
+
+/**
+ * 6.2 「同じ動画」の判定：
+ * ファイル名とファイルサイズ（videoSize）が同じで、分析した範囲が重なるもの。
+ * videoSize がない古い記録は、ファイル名と範囲だけで判断する。
+ */
+export function isSameVideo(a: VideoIdentity, b: VideoIdentity): boolean {
+  if (a.videoName !== b.videoName) return false;
+  if (
+    a.videoSize !== undefined &&
+    b.videoSize !== undefined &&
+    a.videoSize !== b.videoSize
+  ) {
+    return false;
+  }
+  return (
+    a.range.startSec < b.range.endSec - 1e-9 &&
+    b.range.startSec < a.range.endSec - 1e-9
+  );
+}
+
+/**
+ * 同じ動画の記録は一番新しい 1 件だけを残す（createdAt 降順を前提／内部でソート）。
+ */
+export function dedupeSessionsByVideo(sessions: Session[]): Session[] {
+  const sorted = [...sessions].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
+  const kept: Session[] = [];
+  for (const s of sorted) {
+    if (!kept.some((k) => isSameVideo(k, s))) {
+      kept.push(s);
+    }
+  }
+  return kept;
+}
+
+/**
+ * 6.2 今分析している動画と同じ動画の記録を飛ばし、別の動画の直近の記録を返す。
+ */
+export function findPreviousDifferentVideoSession(
+  sessions: Session[],
+  currentVideo: VideoIdentity,
+  excludeSessionId?: string
+): Session | null {
+  const sorted = [...sessions].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
+  for (const s of sorted) {
+    if (excludeSessionId && s.id === excludeSessionId) continue;
+    if (isSameVideo(s, currentVideo)) continue;
+    return s;
+  }
+  return null;
+}
+
 /**
  * 6.2 普段の自分（基準）を計算する。
  * 種目・練習内容・撮り方・向き・モデル・dtype がすべて同じ記録のうち、
+ * 同じ動画は一番新しい 1 件のみを使い（今分析中の動画と同じものは除外）、
  * 検出率 70% 以上の直近 5 件の中央値（左右別）。
  * 3 件未満なら基準なし（null）を返す。
  */
 export function computeBaseline(
   sessions: Session[],
   condition: BaselineCondition,
-  excludeSessionId?: string
+  excludeSessionId?: string,
+  currentVideo?: VideoIdentity
 ): BaselineSummary | null {
-  const matching = sessions
-    .filter(
-      (s) =>
-        s.id !== excludeSessionId &&
-        s.sport === condition.sport &&
-        s.technique === condition.technique &&
-        s.capture === condition.capture &&
-        s.view === condition.view &&
-        s.modelId === condition.modelId &&
-        s.dtype === condition.dtype &&
-        s.detectionRate >= CONFIG.MIN_DETECTION_RATE - 1e-9
-    )
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 5);
+  const filtered = sessions.filter(
+    (s) =>
+      s.id !== excludeSessionId &&
+      (!currentVideo || !isSameVideo(s, currentVideo)) &&
+      s.sport === condition.sport &&
+      s.technique === condition.technique &&
+      s.capture === condition.capture &&
+      s.view === condition.view &&
+      s.modelId === condition.modelId &&
+      s.dtype === condition.dtype &&
+      s.detectionRate >= CONFIG.MIN_DETECTION_RATE - 1e-9
+  );
+
+  const matching = dedupeSessionsByVideo(filtered).slice(0, 5);
 
   if (matching.length < 3) {
     return null;

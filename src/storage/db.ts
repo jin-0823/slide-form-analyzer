@@ -1,4 +1,5 @@
 import { openDB, type IDBPDatabase } from "idb";
+import { dedupeSessionsByVideo } from "../advice/rules";
 import type { MetricId, Session } from "../types";
 
 const DB_NAME = "slide-form-analyzer-db";
@@ -59,13 +60,14 @@ export interface AgreementStat {
 
 /**
  * 6.6 10件たまったら、IDごとに「合っている」の割合を一覧で見られるようにする。
+ * 6.2 同じ動画なら一番新しい回答だけを数える。
  */
 export function computeAgreementStats(sessions: Session[]): {
   totalReviewed: number;
   stats: AgreementStat[];
 } {
-  const reviewed = sessions.filter(
-    (s) => s.advice.kind === "fix" && s.agreed !== null
+  const reviewed = dedupeSessionsByVideo(
+    sessions.filter((s) => s.advice.kind === "fix" && s.agreed !== null)
   );
   const byMetric = new Map<MetricId, { total: number; agreed: number }>();
 

@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { selectAdvice } from "../src/advice/rules";
+import {
+  computeBaseline,
+  findPreviousDifferentVideoSession,
+  selectAdvice,
+} from "../src/advice/rules";
 import { buildAdvicePresentation } from "../src/advice/texts";
-import type { MetricSummary } from "../src/types";
+import { computeAgreementStats } from "../src/storage/db";
+import type { MetricSummary, Session } from "../src/types";
 
 const ALL_ENABLED = {
   "inner-lead": true,
@@ -192,5 +197,142 @@ describe("設計書 10章：規則テスト（全6項目）", () => {
     expect(p.headline).toBe("右ターンで、内足を引いて押す");
     expect(p.reason).toContain("0.18");
     expect(p.reason).not.toMatch(/原因|上手い|下手|まっすぐ伸ばす/);
+  });
+});
+
+function makeMockSession(overrides: Partial<Session> & { id: string }): Session {
+  const summary = makeEmptySummary();
+  summary["outer-extend"] = {
+    left: { value: 1.15, turns: 2 },
+    right: { value: 1.12, turns: 2 },
+  };
+  return {
+    schemaVersion: 1,
+    createdAt: "2026-12-23T01:00:00.000Z",
+    sport: "ski",
+    technique: "carving",
+    capture: "follow",
+    view: "back",
+    modelId: "onnx-community/vitpose-base-simple",
+    dtype: "fp32",
+    videoName: "run1.mp4",
+    videoSize: 10_000_000,
+    range: { startSec: 0, endSec: 10 },
+    fps: 30,
+    detectionRate: 0.9,
+    rollRefs: [],
+    frames: [],
+    turns: [],
+    summary,
+    advice: {
+      kind: "fix",
+      metric: "outer-extend",
+      side: "right",
+      basis: "leftRight",
+      diff: 0.08,
+      score: 1.33,
+      turnIndex: 0,
+    },
+    agreed: true,
+    coachNote: "",
+    ...overrides,
+  };
+}
+
+describe("6.2 同じ動画の記録は1件として数える", () => {
+  const cond = {
+    sport: "ski" as const,
+    technique: "carving" as const,
+    capture: "follow" as const,
+    view: "back" as const,
+    modelId: "onnx-community/vitpose-base-simple",
+    dtype: "fp32",
+  };
+
+  it("同じ動画の記録が3件だけなら、基準は「なし（null）」になる", () => {
+    const sessions = [
+      makeMockSession({ id: "s1", createdAt: "2026-12-23T01:00:00Z", videoName: "same.mp4", videoSize: 1000, range: { startSec: 0, endSec: 10 } }),
+      makeMockSession({ id: "s2", createdAt: "2026-12-23T02:00:00Z", videoName: "same.mp4", videoSize: 1000, range: { startSec: 1, endSec: 10 } }),
+      makeMockSession({ id: "s3", createdAt: "2026-12-23T03:00:00Z", videoName: "same.mp4", videoSize: 1000, range: { startSec: 0, endSec: 9 } }),
+    ];
+
+    const baseline = computeBaseline(sessions, cond, undefined, {
+      videoName: "other.mp4",
+      videoSize: 2000,
+      range: { startSec: 0, endSec: 10 },
+    });
+    expect(baseline).toBeNull();
+  });
+
+  it("別の動画の記録が3件あれば、基準ができる（今と同じ動画は除外される）", () => {
+    const sessions = [
+      makeMockSession({ id: "s1", createdAt: "2026-12-23T01:00:00Z", videoName: "a.mp4", videoSize: 1000 }),
+      makeMockSession({ id: "s2", createdAt: "2026-12-23T02:00:00Z", videoName: "b.mp4", videoSize: 2000 }),
+      makeMockSession({ id: "s3", createdAt: "2026-12-23T03:00:00Z", videoName: "c.mp4", videoSize: 3000 }),
+    ];
+
+    const baseline = computeBaseline(sessions, cond, undefined, {
+      videoName: "current.mp4",
+      videoSize: 4000,
+      range: { startSec: 0, endSec: 10 },
+    });
+    expect(baseline).not.toBeNull();
+    expect(baseline!["outer-extend"]!.left).toBeCloseTo(1.15, 4);
+    expect(baseline!["outer-extend"]!.right).toBeCloseTo(1.12, 4);
+  });
+
+  it("直前の記録が同じ動画なら、前回の課題には、その前の別の動画の記録を使う", () => {
+    const sessions = [
+      makeMockSession({
+        id: "old-diff",
+        createdAt: "2026-12-23T01:00:00Z",
+        videoName: "prev_run.mp4",
+        videoSize: 5000,
+        advice: {
+          kind: "fix",
+          metric: "angulation",
+          side: "left",
+          basis: "leftRight",
+          diff: 10,
+          score: 1.25,
+          turnIndex: 0,
+        },
+      }),
+      makeMockSession({
+        id: "recent-same",
+        createdAt: "2026-12-23T02:00:00Z",
+        videoName: "current.mp4",
+        videoSize: 9000,
+        range: { startSec: 0, endSec: 10 },
+        advice: {
+          kind: "fix",
+          metric: "outer-extend",
+          side: "right",
+          basis: "leftRight",
+          diff: 0.08,
+          score: 1.33,
+          turnIndex: 0,
+        },
+      }),
+    ];
+
+    const prev = findPreviousDifferentVideoSession(sessions, {
+      videoName: "current.mp4",
+      videoSize: 9000,
+      range: { startSec: 0, endSec: 10 },
+    });
+    expect(prev?.id).toBe("old-diff");
+    expect(prev?.advice.kind === "fix" && prev.advice.metric).toBe("angulation");
+  });
+
+  it("6.6 合っているの割合も、同じ動画なら一番新しい回答だけを数える", () => {
+    const sessions = [
+      makeMockSession({ id: "s1", createdAt: "2026-12-23T01:00:00Z", videoName: "dup.mp4", videoSize: 1000, agreed: false }),
+      makeMockSession({ id: "s2", createdAt: "2026-12-23T02:00:00Z", videoName: "dup.mp4", videoSize: 1000, agreed: true }),
+    ];
+    const stats = computeAgreementStats(sessions);
+    expect(stats.totalReviewed).toBe(1);
+    expect(stats.stats[0].agreedCount).toBe(1);
+    expect(stats.stats[0].rate).toBe(1);
   });
 });

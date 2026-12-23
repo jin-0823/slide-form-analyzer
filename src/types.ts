@@ -158,6 +158,7 @@ export interface Session {
   modelId: string;
   dtype: string;
   videoName: string; // 動画本体は保存しない
+  videoSize?: number; // 同じ動画の判定用（任意）
   range: { startSec: number; endSec: number };
   fps: FpsOption;
   detectionRate: number; // 0〜1
@@ -172,8 +173,9 @@ export interface Session {
 
 /** 段階2・3の分析結果（動画再生用の骨格データ＋5章の計算結果＋6章のアドバイス） */
 export interface Stage2Result {
-  sessionId?: string;
+  sessionId: string;
   videoName: string;
+  videoSize?: number;
   videoWidth: number;
   videoHeight: number;
   settings: CaptureSettings;

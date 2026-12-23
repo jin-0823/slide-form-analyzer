@@ -1,6 +1,7 @@
 import {
   computeBaseline,
   evaluatePrevTaskProgress,
+  findPreviousDifferentVideoSession,
   mergeSameDaySideSummary,
   selectAdvice,
 } from "../advice/rules";
@@ -784,6 +785,7 @@ export function mountStage2App(root: HTMLElement): void {
   let selectedView: ViewType | null = null;
   let currentObjectUrl: string | null = null;
   let videoName = "";
+  let videoSize: number | undefined;
   let videoDuration = 0;
   let videoWidth = 0;
   let videoHeight = 0;
@@ -813,6 +815,7 @@ export function mountStage2App(root: HTMLElement): void {
   let currentAgreed: boolean | null = null;
   let currentCoachNote = "";
   let currentCreatedAt = "";
+  let adviceOpSeq = 0;
 
   selectFocusMetric.value = focusMetric ?? "";
   selectFocusMetric.addEventListener("change", () => {
@@ -1183,6 +1186,7 @@ export function mountStage2App(root: HTMLElement): void {
     }
     currentObjectUrl = URL.createObjectURL(file);
     videoName = file.name;
+    videoSize = file.size;
     video.src = currentObjectUrl;
 
     try {
@@ -1454,21 +1458,36 @@ export function mountStage2App(root: HTMLElement): void {
 
   async function updateAdviceAndSaveSession(): Promise<void> {
     if (!currentResult) return;
+    const myOpSeq = ++adviceOpSeq;
     const r = currentResult;
+    const createdAtSnapshot = currentCreatedAt || new Date().toISOString();
+    const agreedSnapshot = currentAgreed;
+    const coachNoteSnapshot = currentCoachNote;
+
+    let sessions: Session[] = [];
     try {
-      cachedSessions = await getAllSessions();
+      sessions = await getAllSessions();
     } catch {
-      cachedSessions = [];
+      sessions = [];
     }
+
+    // 待っている間に新しい計算が始まっていたら、古いほうの表示と保存は行わない
+    if (myOpSeq !== adviceOpSeq) return;
+    cachedSessions = sessions;
 
     const modelId =
       r.modelVariant === "vitpose"
         ? "onnx-community/vitpose-base-simple"
         : `mediapipe-${r.modelVariant}`;
     const dtype = r.modelVariant === "vitpose" ? "fp32" : "float16";
+    const currentVideo = {
+      videoName: r.videoName,
+      videoSize: r.videoSize,
+      range: r.range,
+    };
 
     const baseline = computeBaseline(
-      cachedSessions,
+      sessions,
       {
         sport: r.settings.sport,
         technique: r.settings.technique,
@@ -1477,22 +1496,28 @@ export function mountStage2App(root: HTMLElement): void {
         modelId,
         dtype,
       },
-      r.sessionId
+      r.sessionId,
+      currentVideo
     );
 
     const effectiveSummary =
       r.settings.view === "side"
         ? mergeSameDaySideSummary(
             r.summary,
-            currentCreatedAt,
+            createdAtSnapshot,
             r.settings.sport,
             r.settings.technique,
-            cachedSessions,
+            sessions,
             r.sessionId
           )
         : r.summary;
 
-    const prevSession = cachedSessions.find((s) => s.id !== r.sessionId) ?? null;
+    // 今と同じ動画の記録を飛ばして、別の動画の直近の記録を使う（6.2）
+    const prevSession = findPreviousDifferentVideoSession(
+      sessions,
+      currentVideo,
+      r.sessionId
+    );
     const prevAdviceMetric =
       prevSession?.advice.kind === "fix" ? prevSession.advice.metric : null;
 
@@ -1551,11 +1576,11 @@ export function mountStage2App(root: HTMLElement): void {
       advicePrevProgress.classList.add("hidden");
     }
 
-    // 8章 Session 形式で IndexedDB に保存
+    // 8章 Session 形式で IndexedDB に保存（currentResult は上書きしない）
     const session: Session = {
-      id: r.sessionId ?? crypto.randomUUID(),
+      id: r.sessionId,
       schemaVersion: 1,
-      createdAt: currentCreatedAt || new Date().toISOString(),
+      createdAt: createdAtSnapshot,
       sport: r.settings.sport,
       technique: r.settings.technique,
       capture: r.settings.capture,
@@ -1564,6 +1589,7 @@ export function mountStage2App(root: HTMLElement): void {
       modelId,
       dtype,
       videoName: r.videoName,
+      videoSize: r.videoSize,
       range: r.range,
       fps: r.fps,
       detectionRate: r.detectionRate,
@@ -1572,15 +1598,16 @@ export function mountStage2App(root: HTMLElement): void {
       turns: r.turns,
       summary: r.summary,
       advice: currentAdvice,
-      agreed: currentAgreed,
-      coachNote: currentCoachNote,
+      agreed: agreedSnapshot,
+      coachNote: coachNoteSnapshot,
     };
-    currentResult = { ...r, sessionId: session.id };
 
     try {
       await saveSession(session);
+      if (myOpSeq !== adviceOpSeq) return;
       sessionSaveStatus.textContent = "この分析結果を端末内（IndexedDB）に保存しました。";
     } catch {
+      if (myOpSeq !== adviceOpSeq) return;
       sessionSaveStatus.textContent = "端末内への保存に失敗しました。";
     }
   }
@@ -1781,6 +1808,7 @@ export function mountStage2App(root: HTMLElement): void {
     currentResult = {
       sessionId: crypto.randomUUID(),
       videoName,
+      videoSize,
       videoWidth,
       videoHeight,
       settings: { ...activeSettings },
