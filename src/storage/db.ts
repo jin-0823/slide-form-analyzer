@@ -113,3 +113,93 @@ export function findComparableSessions(
       s.dtype === base.dtype
   );
 }
+
+/**
+ * 8章 全記録を JSON 文字列として書き出す。
+ */
+export function exportSessionsToJson(sessions: Session[]): string {
+  return JSON.stringify(
+    {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      sessions,
+    },
+    null,
+    2
+  );
+}
+
+/**
+ * 書き出した JSON 文字列を検証して Session 配列として読み込む。
+ */
+export function parseImportedSessions(jsonText: string): Session[] {
+  const parsed = JSON.parse(jsonText) as unknown;
+  let arr: unknown[];
+  if (Array.isArray(parsed)) {
+    arr = parsed;
+  } else if (
+    parsed &&
+    typeof parsed === "object" &&
+    Array.isArray((parsed as { sessions?: unknown }).sessions)
+  ) {
+    arr = (parsed as { sessions: unknown[] }).sessions;
+  } else {
+    throw new Error("記録データの形式が正しくありません");
+  }
+
+  const valid: Session[] = [];
+  for (const item of arr) {
+    if (!item || typeof item !== "object") continue;
+    const s = item as Partial<Session>;
+    if (
+      typeof s.id === "string" &&
+      s.id.length > 0 &&
+      typeof s.createdAt === "string" &&
+      typeof s.videoName === "string" &&
+      s.summary &&
+      s.advice
+    ) {
+      valid.push(s as Session);
+    }
+  }
+  return valid;
+}
+
+/**
+ * 既存の記録を消さず、同じ id を重複させずに追加分だけ抽出する純粋関数。
+ */
+export function mergeImportedSessions(
+  existing: Session[],
+  incoming: Session[]
+): { toAdd: Session[]; skipped: number } {
+  const seenIds = new Set(existing.map((s) => s.id));
+  const toAdd: Session[] = [];
+  let skipped = 0;
+
+  for (const s of incoming) {
+    if (seenIds.has(s.id)) {
+      skipped++;
+      continue;
+    }
+    seenIds.add(s.id);
+    toAdd.push(s);
+  }
+  return { toAdd, skipped };
+}
+
+/**
+ * JSON から読み込んだ記録を、既存記録を消さずに IndexedDB へマージ保存する。
+ */
+export async function importSessionsMerge(
+  incoming: Session[]
+): Promise<{ added: number; skipped: number }> {
+  const existing = await getAllSessions();
+  const { toAdd, skipped } = mergeImportedSessions(existing, incoming);
+  const db = await getDb();
+  const tx = db.transaction(STORE_SESSIONS, "readwrite");
+  for (const s of toAdd) {
+    await tx.store.put(s);
+  }
+  await tx.done;
+  return { added: toAdd.length, skipped };
+}

@@ -48,8 +48,11 @@ import { PoseDetector } from "../pose/detector";
 import {
   computeAgreementStats,
   deleteSessionById,
+  exportSessionsToJson,
   findComparableSessions,
   getAllSessions,
+  importSessionsMerge,
+  parseImportedSessions,
   saveSession,
 } from "../storage/db";
 import type {
@@ -226,7 +229,15 @@ export function mountStage2App(root: HTMLElement): void {
         </div>
 
         <div class="card">
-          <h2>過去の記録</h2>
+          <h2>過去の記録・バックアップ（8章）</h2>
+          <div class="btn-row" style="margin-bottom: 8px;">
+            <button id="btn-export-json" type="button">全記録をJSON書き出し</button>
+            <label class="file-label" for="input-import-json" style="flex: 1 1 auto;">
+              JSONを読み込む（追加）
+            </label>
+            <input id="input-import-json" class="file-input-hidden" type="file" accept="application/json,.json" />
+          </div>
+          <p id="json-io-status" class="info-text hidden"></p>
           <div id="session-list" class="turn-list"></div>
         </div>
       </section>
@@ -689,6 +700,9 @@ export function mountStage2App(root: HTMLElement): void {
   const selectFocusMetric = root.querySelector<HTMLSelectElement>("#select-focus-metric")!;
   const cardAgreementStats = root.querySelector<HTMLElement>("#card-agreement-stats")!;
   const agreementStatsTable = root.querySelector<HTMLElement>("#agreement-stats-table")!;
+  const btnExportJson = root.querySelector<HTMLButtonElement>("#btn-export-json")!;
+  const inputImportJson = root.querySelector<HTMLInputElement>("#input-import-json")!;
+  const jsonIoStatus = root.querySelector<HTMLElement>("#json-io-status")!;
   const sessionListEl = root.querySelector<HTMLElement>("#session-list")!;
 
   const adviceHeadline = root.querySelector<HTMLElement>("#advice-headline")!;
@@ -1232,6 +1246,47 @@ export function mountStage2App(root: HTMLElement): void {
     selectedView = null;
     syncSettingsUI();
     showScreen("setup");
+  });
+
+  // 8章 全記録のJSON書き出し
+  btnExportJson.addEventListener("click", async () => {
+    try {
+      const all = await getAllSessions();
+      const json = exportSessionsToJson(all);
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `slide-form-sessions-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      jsonIoStatus.textContent = `${all.length}件の記録をJSONで書き出しました。`;
+      jsonIoStatus.classList.remove("hidden");
+    } catch {
+      jsonIoStatus.textContent = "JSONの書き出しに失敗しました。";
+      jsonIoStatus.classList.remove("hidden");
+    }
+  });
+
+  // 8章 全記録のJSON読み込み（既存を消さず、同じidは重複させない）
+  inputImportJson.addEventListener("change", async () => {
+    const file = inputImportJson.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const incoming = parseImportedSessions(text);
+      const { added, skipped } = await importSessionsMerge(incoming);
+      await renderSessionListScreen();
+      jsonIoStatus.textContent = `読み込み完了：${added}件を追加しました（重複スキップ ${skipped}件、既存の記録は残っています）。`;
+      jsonIoStatus.classList.remove("hidden");
+    } catch (err) {
+      jsonIoStatus.textContent = `読み込みに失敗しました: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      jsonIoStatus.classList.remove("hidden");
+    } finally {
+      inputImportJson.value = "";
+    }
   });
 
   function updateStartButton(): void {
