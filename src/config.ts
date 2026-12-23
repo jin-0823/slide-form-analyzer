@@ -75,10 +75,29 @@ export const CONFIG = {
   // 6.3 意味のある差【仮】
   MEANINGFUL_DIFF: {
     "inner-lead": 0.1,
-    "outer-extend": 0.08,
-    angulation: 6,
+    "outer-extend": 0.06,
+    angulation: 8,
     shin: 8,
   },
+
+  // 6.3 今アドバイスに使う指標（config.ts で切り替え可能）
+  ADVICE_ENABLED_METRICS: {
+    "inner-lead": false,
+    "outer-extend": true,
+    angulation: true,
+    shin: false,
+  },
+
+  // 6.4 「今の課題」の初期値（なしのときは1.5倍優先をしない）
+  DEFAULT_FOCUS_METRIC: null as
+    | "inner-lead"
+    | "outer-extend"
+    | "angulation"
+    | "shin"
+    | null,
+
+  // 2章 スマホ用軽量モデルの選定基準【仮】
+  MOBILE_DTYPE_MAX_DIFF_RATIO: 0.03,
 } as const;
 
 /**

@@ -114,12 +114,12 @@ describe("ぶれの確認（3回比較と意味のある差の半分判定）", 
   it("最大−最小が意味のある差の半分を超えた行に exceedsHalf=true を付ける", () => {
     const runs: MetricSummary[] = [
       makeSummary(1.1, 1.2, 18, 20, 5, 10),
-      makeSummary(1.12, 1.26, 20, 20, 7, 15),
-      makeSummary(1.11, 1.21, 22, 21, 6, 11),
+      makeSummary(1.12, 1.26, 23, 20, 7, 15),
+      makeSummary(1.11, 1.21, 21, 21, 6, 11),
     ];
     const rows = buildVarianceRows(runs, "back");
 
-    // outer-extend (半分=0.04): left spread=0.02(OK), right spread=0.06(超)
+    // outer-extend (半分=0.03): left spread=0.02(OK), right spread=0.06(超)
     const outerL = rows.find((r) => r.metric === "outer-extend" && r.side === "left")!;
     const outerR = rows.find((r) => r.metric === "outer-extend" && r.side === "right")!;
     expect(outerL.spread).toBeCloseTo(0.02, 5);
@@ -127,10 +127,10 @@ describe("ぶれの確認（3回比較と意味のある差の半分判定）", 
     expect(outerR.spread).toBeCloseTo(0.06, 5);
     expect(outerR.exceedsHalf).toBe(true);
 
-    // angulation (半分=3度): left spread=4(超), right spread=1(OK)
+    // angulation (半分=4度): left spread=5(超), right spread=1(OK)
     const angL = rows.find((r) => r.metric === "angulation" && r.side === "left")!;
     const angR = rows.find((r) => r.metric === "angulation" && r.side === "right")!;
-    expect(angL.spread).toBeCloseTo(4, 5);
+    expect(angL.spread).toBeCloseTo(5, 5);
     expect(angL.exceedsHalf).toBe(true);
     expect(angR.spread).toBeCloseTo(1, 5);
     expect(angR.exceedsHalf).toBe(false);
