@@ -18,7 +18,22 @@ import { VitPoseDetector } from "./vitpose";
 export interface DetectionOutcome {
   landmarks: BodyLandmarks | null;
   hasAllRequiredJoints: boolean;
+  /** 8部位それぞれの生スコア（0.5未満も集計用に保持、ポーズ未検出時は null） */
+  rawScores: Record<JointName, number | null>;
   rejectReason?: "notDetected" | "hipDrift";
+}
+
+function createEmptyRawScores(): Record<JointName, number | null> {
+  return {
+    leftShoulder: null,
+    rightShoulder: null,
+    leftHip: null,
+    rightHip: null,
+    leftKnee: null,
+    rightKnee: null,
+    leftAnkle: null,
+    rightAnkle: null,
+  };
 }
 
 const JOINT_ENTRIES = Object.entries(LANDMARK_INDEX) as [JointName, number][];
@@ -46,6 +61,13 @@ export class PoseDetector {
 
   get delegate(): "GPU" | "CPU" | "WebGPU" | "WASM" {
     return this.delegateUsed;
+  }
+
+  get dtype(): string {
+    if (this.loadedVariant === "vitpose") {
+      return this.vitpose?.dtypeLabel ?? "fp32";
+    }
+    return "float16";
   }
 
   /**
@@ -161,15 +183,18 @@ export class PoseDetector {
       return {
         landmarks: null,
         hasAllRequiredJoints: false,
+        rawScores: createEmptyRawScores(),
         rejectReason: "notDetected",
       };
     }
 
-    // 4.4 の8部位を抽出し、4.5 (1) visibility < 0.5 は null にする
+    // 4.4 の8部位を抽出し、4.5 (1) visibility < 0.5 は null にする（基準値 0.5 は変更しない）
     const body = {} as BodyLandmarks;
+    const rawScores = createEmptyRawScores();
     for (const [joint, idx] of JOINT_ENTRIES) {
       const lm = pose[idx];
       const vis = lm?.visibility ?? 0;
+      rawScores[joint] = lm && typeof lm.visibility === "number" ? lm.visibility : null;
       if (!lm || vis < CONFIG.MIN_VISIBILITY) {
         body[joint] = null;
       } else {
@@ -188,6 +213,7 @@ export class PoseDetector {
       return {
         landmarks: null,
         hasAllRequiredJoints: false,
+        rawScores,
         rejectReason: "hipDrift",
       };
     }
@@ -195,6 +221,7 @@ export class PoseDetector {
     return {
       landmarks: body,
       hasAllRequiredJoints: hasAllRequiredJoints(body),
+      rawScores,
     };
   }
 

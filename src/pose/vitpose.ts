@@ -102,9 +102,14 @@ export class VitPoseDetector {
   private model: PreTrainedModel | null = null;
   private processor: ImageProcessor | null = null;
   private deviceUsed: "WebGPU" | "WASM" = "WASM";
+  private dtypeUsed = "fp32";
 
   get backendLabel(): "WebGPU" | "WASM" {
     return this.deviceUsed;
+  }
+
+  get dtypeLabel(): string {
+    return this.dtypeUsed;
   }
 
   async init(onProgress?: (text: string) => void): Promise<void> {
@@ -158,6 +163,7 @@ export class VitPoseDetector {
   ): Promise<{
     landmarks: BodyLandmarks | null;
     hasAllRequiredJoints: boolean;
+    rawScores: Record<JointName, number | null>;
     rejectReason?: "notDetected" | "hipDrift";
   }> {
     if (!this.model || !this.processor) {
@@ -176,9 +182,11 @@ export class VitPoseDetector {
     );
 
     const body = {} as BodyLandmarks;
+    const rawScores = {} as Record<JointName, number | null>;
     let anyValid = false;
     for (const [joint, idx] of COCO_JOINT_ENTRIES) {
       const kp = decoded[idx];
+      rawScores[joint] = kp && Number.isFinite(kp.score) ? kp.score : null;
       if (!kp || kp.score < CONFIG.MIN_VISIBILITY) {
         body[joint] = null;
       } else {
@@ -196,6 +204,7 @@ export class VitPoseDetector {
       return {
         landmarks: null,
         hasAllRequiredJoints: false,
+        rawScores,
         rejectReason: "notDetected",
       };
     }
@@ -205,6 +214,7 @@ export class VitPoseDetector {
       return {
         landmarks: null,
         hasAllRequiredJoints: false,
+        rawScores,
         rejectReason: "hipDrift",
       };
     }
@@ -212,6 +222,7 @@ export class VitPoseDetector {
     return {
       landmarks: body,
       hasAllRequiredJoints: hasAllRequiredJoints(body),
+      rawScores,
     };
   }
 

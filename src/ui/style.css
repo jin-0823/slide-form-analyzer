@@ -536,4 +536,87 @@ details.guide-box ul {
   font-size: 0.82rem;
 }
 
+/* 骨格の正しさ確認画面（20コマ・モデル比較） */
+.verify-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.verify-header h2 {
+  margin: 0;
+}
+
+.verify-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 1000px) {
+  .verify-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.verify-frame-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.verify-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.verify-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.verify-model-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.verify-pill {
+  font-size: 0.75rem;
+  background: #e5e7eb;
+  color: #111827;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.verify-canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: #111827;
+  border-radius: 8px;
+}
+
+.verify-btn-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+
+.verify-btn-row button {
+  min-height: 40px;
+  padding: 6px 8px;
+  font-size: 0.82rem;
+}
+
+
 

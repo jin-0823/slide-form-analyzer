@@ -41,8 +41,9 @@ import type {
 import { buildFrameTimestamps, seekVideo } from "../video/frames";
 import { drawMetricsChart } from "./chart";
 import { drawSelectionBox, drawSkeletonOverlay } from "./skeleton";
+import { runSkeletonVerificationView } from "./verifyView";
 
-type ScreenMode = "setup" | "analyzing" | "reselect" | "result";
+type ScreenMode = "setup" | "analyzing" | "reselect" | "result" | "verify";
 
 const STORAGE_KEY_SETTINGS = "slide-form-analyzer:lastSettings:v1";
 
@@ -426,13 +427,22 @@ export function mountStage2App(root: HTMLElement): void {
               <div id="res-diag-joints" class="info-text" style="font-size: 0.82rem;"></div>
 
               <div class="btn-row" style="margin-top: 12px;">
-                <button id="btn-retry-same" type="button" class="btn-primary">範囲・囲みを変えて再分析</button>
+                <button id="btn-open-verify" type="button" class="btn-primary btn-full">
+                  骨格の正しさを確認（20コマ・MediaPipe Full vs ViTPose）
+                </button>
+              </div>
+
+              <div class="btn-row" style="margin-top: 8px;">
+                <button id="btn-retry-same" type="button">範囲・囲みを変えて再分析</button>
                 <button id="btn-new-video" type="button">別の動画を選ぶ</button>
               </div>
             </div>
           </div>
         </div>
       </section>
+
+      <!-- 5. 骨格の正しさを確認する画面（20コマ・モデル比較） -->
+      <section id="screen-verify" class="hidden"></section>
     </main>
   `;
 
@@ -441,6 +451,7 @@ export function mountStage2App(root: HTMLElement): void {
   const screenAnalyzing = root.querySelector<HTMLElement>("#screen-analyzing")!;
   const screenReselect = root.querySelector<HTMLElement>("#screen-reselect")!;
   const screenResult = root.querySelector<HTMLElement>("#screen-result")!;
+  const screenVerify = root.querySelector<HTMLElement>("#screen-verify")!;
 
   const fileInput = root.querySelector<HTMLInputElement>("#video-file-input")!;
   const videoMeta = root.querySelector<HTMLElement>("#video-meta")!;
@@ -547,6 +558,7 @@ export function mountStage2App(root: HTMLElement): void {
   const resMeta = root.querySelector<HTMLElement>("#res-meta")!;
   const resDiagSummary = root.querySelector<HTMLElement>("#res-diag-summary")!;
   const resDiagJoints = root.querySelector<HTMLElement>("#res-diag-joints")!;
+  const btnOpenVerify = root.querySelector<HTMLButtonElement>("#btn-open-verify")!;
   const btnRetrySame = root.querySelector<HTMLButtonElement>("#btn-retry-same")!;
   const btnNewVideo = root.querySelector<HTMLButtonElement>("#btn-new-video")!;
 
@@ -672,6 +684,7 @@ export function mountStage2App(root: HTMLElement): void {
     screenAnalyzing.classList.toggle("hidden", mode !== "analyzing");
     screenReselect.classList.toggle("hidden", mode !== "reselect");
     screenResult.classList.toggle("hidden", mode !== "result");
+    screenVerify.classList.toggle("hidden", mode !== "verify");
   }
 
   function updateStartButton(): void {
@@ -2090,6 +2103,20 @@ export function mountStage2App(root: HTMLElement): void {
     const key = makeRunKey(currentResult.videoName, startSec, endSec);
     runHistory = runHistory.filter((r) => r.key !== key);
     renderVarianceTable();
+  });
+
+  btnOpenVerify.addEventListener("click", () => {
+    if (!currentResult) return;
+    showScreen("verify");
+    void runSkeletonVerificationView(screenVerify, {
+      video,
+      rawFrames: currentResult.rawFrames,
+      detector,
+      onBack: () => {
+        showScreen("result");
+        void renderResultFrame(currentFrameIndex);
+      },
+    });
   });
 
   btnRetrySame.addEventListener("click", async () => {
