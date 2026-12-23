@@ -102,6 +102,9 @@ export const CONFIG = {
     | "shin"
     | null,
 
+  // 2章 モデルの型（PC・スマホ共通の既定値）
+  VITPOSE_DTYPE: "q4f16" as const,
+
   // 2章 スマホ用軽量モデルの選定基準【仮】
   MOBILE_DTYPE_MAX_DIFF_RATIO: 0.03,
 } as const;

@@ -56,6 +56,7 @@ export async function runSkeletonVerificationView(
     rawFrames: PoseFrame[];
     correctedFrames: PoseFrame[];
     analyzedModel: PoseModelVariant;
+    vitposeDtype?: VitPoseDtype;
     fps: FpsOption;
     detector: PoseDetector;
     dotSize?: DotSizePreset;
@@ -63,6 +64,7 @@ export async function runSkeletonVerificationView(
   }
 ): Promise<void> {
   const { video, rawFrames, correctedFrames, analyzedModel, fps, detector, onBack } = params;
+  const vitposeDtype: VitPoseDtype = params.vitposeDtype ?? CONFIG.VITPOSE_DTYPE;
   const dotSize: DotSizePreset = params.dotSize ?? "medium";
   const indices = pickEvenlySpacedIndices(rawFrames.length, 20);
   const selectedFrames = indices.map((idx) => ({
@@ -211,10 +213,14 @@ export async function runSkeletonVerificationView(
   };
 
   // 3. ViTPose で同じ 20 コマを推論（補正後の骨格を表示）
-  updateProgress("ViTPose（Hugging Face）を読み込んでいます…");
-  await detector.init("vitpose", (msg) => {
-    statusEl.textContent = msg;
-  });
+  updateProgress(`ViTPose（${vitposeDtype}）を読み込んでいます…`);
+  await detector.init(
+    "vitpose",
+    (msg) => {
+      statusEl.textContent = msg;
+    },
+    vitposeDtype
+  );
   if (signal.aborted) return;
 
   const vpRawSamples: ModelSampleResult[] = [];

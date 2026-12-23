@@ -110,7 +110,7 @@ export class VitPoseDetector {
   private model: PreTrainedModel | null = null;
   private processor: ImageProcessor | null = null;
   private deviceUsed: "WebGPU" | "WASM" = "WASM";
-  private dtypeUsed: VitPoseDtype = "fp32";
+  private dtypeUsed: VitPoseDtype = CONFIG.VITPOSE_DTYPE;
 
   get backendLabel(): "WebGPU" | "WASM" {
     return this.deviceUsed;
@@ -122,7 +122,7 @@ export class VitPoseDetector {
 
   async init(
     onProgress?: (text: string) => void,
-    dtype: VitPoseDtype = "fp32"
+    dtype: VitPoseDtype = CONFIG.VITPOSE_DTYPE
   ): Promise<void> {
     if (this.model && this.processor && this.dtypeUsed === dtype) return;
 

@@ -67,7 +67,7 @@ export class PoseDetector {
 
   get dtype(): string {
     if (this.loadedVariant === "vitpose") {
-      return this.vitpose?.dtypeLabel ?? "fp32";
+      return this.vitpose?.dtypeLabel ?? CONFIG.VITPOSE_DTYPE;
     }
     return "float16";
   }
@@ -78,7 +78,7 @@ export class PoseDetector {
   async init(
     variant: PoseModelVariant = "full",
     onProgress?: (text: string) => void,
-    vitposeDtype: VitPoseDtype = "fp32"
+    vitposeDtype: VitPoseDtype = CONFIG.VITPOSE_DTYPE
   ): Promise<void> {
     if (this.loadedVariant === variant) {
       if (

@@ -335,4 +335,20 @@ describe("6.2 同じ動画の記録は1件として数える", () => {
     expect(stats.stats[0].agreedCount).toBe(1);
     expect(stats.stats[0].rate).toBe(1);
   });
+
+  it("fp32 の記録は、q4f16 の「普段の自分（基準）」の計算に入らない", () => {
+    const fp32Sessions = [
+      makeMockSession({ id: "f1", dtype: "fp32", videoName: "a.mp4", videoSize: 1000 }),
+      makeMockSession({ id: "f2", dtype: "fp32", videoName: "b.mp4", videoSize: 2000 }),
+      makeMockSession({ id: "f3", dtype: "fp32", videoName: "c.mp4", videoSize: 3000 }),
+    ];
+
+    const baselineForQ4 = computeBaseline(
+      fp32Sessions,
+      { ...cond, dtype: "q4f16" },
+      undefined,
+      { videoName: "cur.mp4", videoSize: 4000, range: { startSec: 0, endSec: 10 } }
+    );
+    expect(baselineForQ4).toBeNull();
+  });
 });

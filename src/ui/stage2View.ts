@@ -45,7 +45,9 @@ import {
   getHipCenter,
 } from "../pose/crop";
 import { PoseDetector } from "../pose/detector";
+import type { VitPoseDtype } from "../pose/vitpose";
 import {
+  buildSessionFromResult,
   computeAgreementStats,
   deleteSessionById,
   exportSessionsToJson,
@@ -79,7 +81,10 @@ import type {
 import { buildFrameTimestamps, seekVideo } from "../video/frames";
 import { toLocalYmd } from "../utils/date";
 import { drawMetricsChart } from "./chart";
-import { checkOfflineReadiness } from "./offlineStatus";
+import {
+  checkOfflineReadiness,
+  deleteUnusedModelCaches,
+} from "./offlineStatus";
 import {
   computeZoomViewRect,
   drawSelectionBox,
@@ -203,9 +208,14 @@ export function mountStage2App(root: HTMLElement): void {
       <!-- 圏外利用のステータス表示（段階4） -->
       <div id="offline-bar" class="offline-bar offline-bar-pending">
         <span id="offline-bar-text">圏外利用の準備を確認しています…</span>
-        <button id="btn-precache-model" type="button" class="hidden">
-          圏外用にモデルを保存（約350MB）
-        </button>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <button id="btn-precache-model" type="button" class="hidden">
+            圏外用にモデルを保存（約50MB）
+          </button>
+          <button id="btn-cleanup-unused-models" type="button">
+            使っていないモデルを消す
+          </button>
+        </div>
       </div>
 
       <!-- 0. 一覧画面（7章・6.6） -->
@@ -376,6 +386,19 @@ export function mountStage2App(root: HTMLElement): void {
                 <button id="btn-model-heavy" type="button">MediaPipe heavy</button>
               </div>
             </div>
+
+            <details style="margin-bottom: 12px;">
+              <summary style="font-weight: 700; cursor: pointer; min-height: 36px;">
+                詳しい設定（モデルの型）
+              </summary>
+              <div class="field" style="margin-top: 8px; margin-bottom: 0;">
+                <label>モデルの型（ViTPose）</label>
+                <div class="segmented">
+                  <button id="btn-dtype-q4f16" type="button" class="btn-active">q4f16（標準）</button>
+                  <button id="btn-dtype-fp32" type="button">fp32（確認用）</button>
+                </div>
+              </div>
+            </details>
 
             <button id="btn-start-analysis" type="button" class="btn-primary btn-full" disabled>
               分析を開始する
@@ -698,6 +721,7 @@ export function mountStage2App(root: HTMLElement): void {
   const offlineBar = root.querySelector<HTMLElement>("#offline-bar")!;
   const offlineBarText = root.querySelector<HTMLElement>("#offline-bar-text")!;
   const btnPrecacheModel = root.querySelector<HTMLButtonElement>("#btn-precache-model")!;
+  const btnCleanupUnusedModels = root.querySelector<HTMLButtonElement>("#btn-cleanup-unused-models")!;
   const btnNavList = root.querySelector<HTMLButtonElement>("#btn-nav-list")!;
   const btnNavCompare = root.querySelector<HTMLButtonElement>("#btn-nav-compare")!;
   const screenList = root.querySelector<HTMLElement>("#screen-list")!;
@@ -770,6 +794,8 @@ export function mountStage2App(root: HTMLElement): void {
   const btnModelVitpose = root.querySelector<HTMLButtonElement>("#btn-model-vitpose")!;
   const btnModelFull = root.querySelector<HTMLButtonElement>("#btn-model-full")!;
   const btnModelHeavy = root.querySelector<HTMLButtonElement>("#btn-model-heavy")!;
+  const btnDtypeQ4f16 = root.querySelector<HTMLButtonElement>("#btn-dtype-q4f16")!;
+  const btnDtypeFp32 = root.querySelector<HTMLButtonElement>("#btn-dtype-fp32")!;
   const btnStartAnalysis = root.querySelector<HTMLButtonElement>("#btn-start-analysis")!;
   const startHint = root.querySelector<HTMLElement>("#start-hint")!;
 
@@ -883,6 +909,7 @@ export function mountStage2App(root: HTMLElement): void {
   let fps: FpsOption = CONFIG.DEFAULT_FPS;
   let cropMultiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER;
   let modelVariant: PoseModelVariant = "vitpose";
+  let vitposeDtype: VitPoseDtype = CONFIG.VITPOSE_DTYPE;
   let initialBox: Rect | null = null;
   let abortController: AbortController | null = null;
 
@@ -1620,6 +1647,20 @@ export function mountStage2App(root: HTMLElement): void {
     setModelVariant("heavy", btnModelHeavy)
   );
 
+  // モデルの型（ViTPose: q4f16 標準 / fp32 確認用）
+  btnDtypeQ4f16.addEventListener("click", () => {
+    vitposeDtype = "q4f16";
+    btnDtypeQ4f16.classList.add("btn-active");
+    btnDtypeFp32.classList.remove("btn-active");
+    void refreshOfflineStatus();
+  });
+  btnDtypeFp32.addEventListener("click", () => {
+    vitposeDtype = "fp32";
+    btnDtypeFp32.classList.add("btn-active");
+    btnDtypeQ4f16.classList.remove("btn-active");
+    void refreshOfflineStatus();
+  });
+
   btnResumeAnalysis.addEventListener("click", () => {
     if (!reselectBox || !reselectResolver) return;
     const chosen = reselectBox;
@@ -1754,7 +1795,7 @@ export function mountStage2App(root: HTMLElement): void {
       r.modelVariant === "vitpose"
         ? "onnx-community/vitpose-base-simple"
         : `mediapipe-${r.modelVariant}`;
-    const dtype = r.modelVariant === "vitpose" ? "fp32" : "float16";
+    const dtype = r.dtype;
     const currentVideo = {
       videoName: r.videoName,
       videoSize: r.videoSize,
@@ -1852,31 +1893,14 @@ export function mountStage2App(root: HTMLElement): void {
       advicePrevProgress.classList.add("hidden");
     }
 
-    // 8章 Session 形式で IndexedDB に保存（currentResult は上書きしない）
-    const session: Session = {
-      id: r.sessionId,
-      schemaVersion: 1,
+    // 8章 Session 形式で IndexedDB に保存（実際に使った r.dtype をそのまま保存）
+    const session: Session = buildSessionFromResult({
+      result: r,
       createdAt: createdAtSnapshot,
-      sport: r.settings.sport,
-      technique: r.settings.technique,
-      capture: r.settings.capture,
-      view: r.settings.view,
-      direction: r.settings.direction,
-      modelId,
-      dtype,
-      videoName: r.videoName,
-      videoSize: r.videoSize,
-      range: r.range,
-      fps: r.fps,
-      detectionRate: r.detectionRate,
-      rollRefs: r.rollRefs,
-      frames: r.frameMetrics,
-      turns: r.turns,
-      summary: r.summary,
       advice: currentAdvice,
       agreed: agreedSnapshot,
       coachNote: coachNoteSnapshot,
-    };
+    });
     currentSavedSession = session;
 
     try {
@@ -1906,9 +1930,13 @@ export function mountStage2App(root: HTMLElement): void {
     const signal = abortController.signal;
 
     try {
-      await detector.init(modelVariant, (msg) => {
-        analyzeStatus.textContent = msg;
-      });
+      await detector.init(
+        modelVariant,
+        (msg) => {
+          analyzeStatus.textContent = msg;
+        },
+        vitposeDtype
+      );
     } catch (err) {
       showScreen("setup");
       videoError.textContent = `モデルの読み込みに失敗しました: ${
@@ -2159,6 +2187,7 @@ export function mountStage2App(root: HTMLElement): void {
       cancelled,
       delegate: detector.delegate,
       modelVariant,
+      dtype: detector.dtype,
       cropMultiplier,
       retryCount,
     };
@@ -2354,7 +2383,7 @@ export function mountStage2App(root: HTMLElement): void {
     resElapsed.textContent = `${(r.elapsedMs / 1000).toFixed(1)}秒`;
     resElapsedSub.textContent = `${Math.round(
       r.elapsedMs / r.rawFrames.length
-    )}ms / コマ（${r.delegate}）`;
+    )}ms / コマ（${r.dtype} / ${r.delegate}）`;
 
     const viewLabel =
       r.settings.view === "side"
@@ -2364,7 +2393,7 @@ export function mountStage2App(root: HTMLElement): void {
           : "後ろ";
     resMeta.textContent = `${r.videoName} ・ スキー / ${
       r.settings.capture === "pan" ? "振り撮り" : "追い撮り"
-    } / ${viewLabel} ・ ${r.fps}fps ・ ${r.modelVariant}`;
+    } / ${viewLabel} ・ ${r.fps}fps ・ ${r.modelVariant}（${r.dtype} / ${r.delegate}）`;
 
     if (r.detectionRate < CONFIG.MIN_DETECTION_RATE) {
       resLowWarning.textContent = `検出率が${Math.round(
@@ -3198,6 +3227,7 @@ export function mountStage2App(root: HTMLElement): void {
       rawFrames: currentResult.rawFrames,
       correctedFrames: currentResult.flipFixedFrames,
       analyzedModel: currentResult.modelVariant,
+      vitposeDtype,
       fps: currentResult.fps,
       detector,
       dotSize,
@@ -3320,17 +3350,17 @@ export function mountStage2App(root: HTMLElement): void {
   });
 
   async function refreshOfflineStatus(): Promise<void> {
-    const status = await checkOfflineReadiness();
+    const status = await checkOfflineReadiness(vitposeDtype);
     if (status.ready) {
       offlineBar.classList.remove("offline-bar-pending");
       offlineBar.classList.add("offline-bar-ok");
-      offlineBarText.textContent = "圏外で使えます（アプリ本体・ViTPoseモデル・WASMを端末に保存済み）";
+      offlineBarText.textContent = `圏外で使えます（${vitposeDtype} モデル・設定・WASMを端末に保存済み）`;
       btnPrecacheModel.classList.add("hidden");
     } else {
       offlineBar.classList.remove("offline-bar-ok");
       offlineBar.classList.add("offline-bar-pending");
       const detail = !status.modelCached
-        ? "まだ圏外で使えません（ViTPoseモデルの保存に約350MBの空き容量が必要です）"
+        ? `まだ圏外で使えません（ViTPose ${vitposeDtype} モデルの保存に約50MBの空き容量が必要です）`
         : "まだ圏外で使えません（ページを1回再読み込みすると完了します）";
       offlineBarText.textContent = detail;
       btnPrecacheModel.classList.toggle("hidden", status.modelCached);
@@ -3340,9 +3370,13 @@ export function mountStage2App(root: HTMLElement): void {
   btnPrecacheModel.addEventListener("click", async () => {
     btnPrecacheModel.disabled = true;
     try {
-      await detector.init("vitpose", (msg) => {
-        offlineBarText.textContent = msg;
-      });
+      await detector.init(
+        "vitpose",
+        (msg) => {
+          offlineBarText.textContent = msg;
+        },
+        vitposeDtype
+      );
       await refreshOfflineStatus();
     } catch (err) {
       offlineBarText.textContent = `モデル保存に失敗しました: ${
@@ -3350,6 +3384,20 @@ export function mountStage2App(root: HTMLElement): void {
       }`;
     } finally {
       btnPrecacheModel.disabled = false;
+    }
+  });
+
+  btnCleanupUnusedModels.addEventListener("click", async () => {
+    btnCleanupUnusedModels.disabled = true;
+    try {
+      const deleted = await deleteUnusedModelCaches(vitposeDtype);
+      await refreshOfflineStatus();
+      offlineBarText.textContent =
+        deleted > 0
+          ? `使っていないモデル ${deleted} 件をキャッシュから削除しました。`
+          : "削除できる使っていないモデルはありませんでした。";
+    } finally {
+      btnCleanupUnusedModels.disabled = false;
     }
   });
 

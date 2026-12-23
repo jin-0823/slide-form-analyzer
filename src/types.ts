@@ -234,6 +234,8 @@ export interface Stage2Result {
   delegate: "GPU" | "CPU" | "WebGPU" | "WASM";
   /** 使用したモデル種別 */
   modelVariant: PoseModelVariant;
+  /** 実際に読み込んだモデルの dtype（q4f16 / fp32 / float16 など） */
+  dtype: string;
   /** 使用した切り抜き倍率 */
   cropMultiplier: number;
   /** 1点でも欠けて同じコマを1.5倍枠で検出し直したコマ数 */

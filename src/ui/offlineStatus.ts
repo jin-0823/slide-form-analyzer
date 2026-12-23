@@ -1,3 +1,4 @@
+import { CONFIG } from "../config";
 import type { VitPoseDtype } from "../pose/vitpose";
 
 /**
@@ -36,7 +37,7 @@ function matchesVitPoseDtypeModel(url: string, dtype: VitPoseDtype): boolean {
  */
 export function evaluateOfflineCacheUrls(
   urls: string[],
-  dtype: VitPoseDtype = "fp32"
+  dtype: VitPoseDtype = CONFIG.VITPOSE_DTYPE
 ): Omit<OfflineReadiness, "swReady" | "ready"> {
   const hasModel = urls.some((u) => matchesVitPoseDtypeModel(u, dtype));
   const hasConfig = urls.some(
@@ -77,8 +78,37 @@ export async function cleanupLegacyModelCache(): Promise<void> {
   }
 }
 
+/**
+ * transformers-cache にある使っていないモデル（fp32 / fp16 の .onnx 等）を手動で削除する。
+ * 自動では呼ばない（利用者がボタンを押したときだけ実行する）。
+ */
+export async function deleteUnusedModelCaches(
+  keepDtype: VitPoseDtype = CONFIG.VITPOSE_DTYPE
+): Promise<number> {
+  if (typeof caches === "undefined") return 0;
+  let deleted = 0;
+  try {
+    const cache = await caches.open("transformers-cache");
+    const keys = await cache.keys();
+    for (const req of keys) {
+      const url = req.url;
+      if (!url.includes("vitpose-base-simple") || !url.includes(".onnx")) {
+        continue;
+      }
+      if (matchesVitPoseDtypeModel(url, keepDtype)) {
+        continue;
+      }
+      const ok = await cache.delete(req);
+      if (ok) deleted++;
+    }
+  } catch {
+    // 無視
+  }
+  return deleted;
+}
+
 export async function checkOfflineReadiness(
-  dtype: VitPoseDtype = "fp32"
+  dtype: VitPoseDtype = CONFIG.VITPOSE_DTYPE
 ): Promise<OfflineReadiness> {
   let swReady = false;
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {

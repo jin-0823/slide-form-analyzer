@@ -1,6 +1,6 @@
 import { openDB, type IDBPDatabase } from "idb";
 import { dedupeSessionsByVideo } from "../advice/rules";
-import type { MetricId, Session } from "../types";
+import type { Advice, MetricId, Session, Stage2Result } from "../types";
 
 const DB_NAME = "slide-form-analyzer-db";
 const DB_VERSION = 1;
@@ -28,6 +28,48 @@ function getDb(): Promise<IDBPDatabase<AnalyzerDB>> {
     });
   }
   return dbPromise;
+}
+
+/**
+ * 分析結果（Stage2Result）から保存用の Session レコードを組み立てる純粋関数。
+ * dtype は実際に読み込んだ r.dtype をそのまま保存する。
+ */
+export function buildSessionFromResult(params: {
+  result: Stage2Result;
+  createdAt: string;
+  advice: Advice;
+  agreed: boolean | null;
+  coachNote: string;
+}): Session {
+  const { result: r, createdAt, advice, agreed, coachNote } = params;
+  const modelId =
+    r.modelVariant === "vitpose"
+      ? "onnx-community/vitpose-base-simple"
+      : `mediapipe-${r.modelVariant}`;
+  return {
+    id: r.sessionId,
+    schemaVersion: 1,
+    createdAt,
+    sport: r.settings.sport,
+    technique: r.settings.technique,
+    capture: r.settings.capture,
+    view: r.settings.view,
+    direction: r.settings.direction,
+    modelId,
+    dtype: r.dtype,
+    videoName: r.videoName,
+    videoSize: r.videoSize,
+    range: r.range,
+    fps: r.fps,
+    detectionRate: r.detectionRate,
+    rollRefs: r.rollRefs,
+    frames: r.frameMetrics,
+    turns: r.turns,
+    summary: r.summary,
+    advice,
+    agreed,
+    coachNote,
+  };
 }
 
 export async function saveSession(session: Session): Promise<void> {
