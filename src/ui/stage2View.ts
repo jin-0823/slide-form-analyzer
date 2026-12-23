@@ -1,9 +1,14 @@
 import {
+  buildDailySummaryConsultationText,
+  buildSingleConsultationText,
+} from "../advice/prompt";
+import {
   computeBaseline,
   evaluatePrevTaskProgress,
   findPreviousDifferentVideoSession,
   mergeSameDaySideSummary,
   selectAdvice,
+  type BaselineSummary,
 } from "../advice/rules";
 import {
   buildAdvicePresentation,
@@ -185,6 +190,13 @@ export function mountStage2App(root: HTMLElement): void {
           <button id="btn-list-new" type="button" class="btn-primary btn-full" style="font-size: 1.08rem;">
             ＋ 新しく分析する
           </button>
+          <div class="btn-row" style="margin-top: 8px;">
+            <button id="btn-copy-daily-ai" type="button" class="btn-full">
+              今日のまとめを相談（AI用コピー）
+            </button>
+          </div>
+          <p id="daily-copy-status" class="info-text hidden"></p>
+          <textarea id="daily-copy-fallback" class="coach-note hidden" readonly style="margin-top: 6px;"></textarea>
           <div class="field" style="margin-top: 12px; margin-bottom: 0;">
             <label for="select-focus-metric">今の課題（設定・初期値は「なし」）</label>
             <select id="select-focus-metric" class="focus-select">
@@ -605,18 +617,24 @@ export function mountStage2App(root: HTMLElement): void {
               </div>
             </div>
 
-            <!-- 6.6 当たっているかを確かめる＆メモ -->
+            <!-- 6.6 当たっているかを確かめる＆メモ・6.7 AIに相談 -->
             <div class="card">
-              <h2>当たっているか確認・メモ（6.6）</h2>
+              <h2>当たっているか確認・メモ・AI相談（6.6 / 6.7）</h2>
               <div class="segmented" style="margin-bottom: 10px;">
                 <button id="btn-agree-yes" type="button">見た目と合っている</button>
                 <button id="btn-agree-no" type="button">合っていない</button>
               </div>
-              <div class="field" style="margin-bottom: 0;">
+              <div class="field" style="margin-bottom: 8px;">
                 <label for="input-coach-note">先輩やコーチに言われたこと</label>
                 <textarea id="input-coach-note" class="coach-note" placeholder="メモを入力（自動保存されます）"></textarea>
               </div>
-              <p id="session-save-status" class="info-text" style="margin-top: 6px;"></p>
+              <p id="session-save-status" class="info-text" style="margin-top: 4px;"></p>
+              <div class="btn-row" style="margin-top: 8px;">
+                <button id="btn-copy-single-ai" type="button" class="btn-primary">この滑りを相談（コピー）</button>
+                <button id="btn-save-keyframe-img" type="button">最も差が出た場面の画像を保存</button>
+              </div>
+              <p id="single-copy-status" class="info-text hidden"></p>
+              <textarea id="single-copy-fallback" class="coach-note hidden" readonly style="margin-top: 6px;"></textarea>
             </div>
           </div>
         </div>
@@ -631,6 +649,9 @@ export function mountStage2App(root: HTMLElement): void {
   const btnNavList = root.querySelector<HTMLButtonElement>("#btn-nav-list")!;
   const screenList = root.querySelector<HTMLElement>("#screen-list")!;
   const btnListNew = root.querySelector<HTMLButtonElement>("#btn-list-new")!;
+  const btnCopyDailyAi = root.querySelector<HTMLButtonElement>("#btn-copy-daily-ai")!;
+  const dailyCopyStatus = root.querySelector<HTMLElement>("#daily-copy-status")!;
+  const dailyCopyFallback = root.querySelector<HTMLTextAreaElement>("#daily-copy-fallback")!;
   const selectFocusMetric = root.querySelector<HTMLSelectElement>("#select-focus-metric")!;
   const cardAgreementStats = root.querySelector<HTMLElement>("#card-agreement-stats")!;
   const agreementStatsTable = root.querySelector<HTMLElement>("#agreement-stats-table")!;
@@ -646,6 +667,10 @@ export function mountStage2App(root: HTMLElement): void {
   const btnAgreeNo = root.querySelector<HTMLButtonElement>("#btn-agree-no")!;
   const inputCoachNote = root.querySelector<HTMLTextAreaElement>("#input-coach-note")!;
   const sessionSaveStatus = root.querySelector<HTMLElement>("#session-save-status")!;
+  const btnCopySingleAi = root.querySelector<HTMLButtonElement>("#btn-copy-single-ai")!;
+  const btnSaveKeyframeImg = root.querySelector<HTMLButtonElement>("#btn-save-keyframe-img")!;
+  const singleCopyStatus = root.querySelector<HTMLElement>("#single-copy-status")!;
+  const singleCopyFallback = root.querySelector<HTMLTextAreaElement>("#single-copy-fallback")!;
 
   const screenSetup = root.querySelector<HTMLElement>("#screen-setup")!;
   const screenAnalyzing = root.querySelector<HTMLElement>("#screen-analyzing")!;
@@ -818,7 +843,28 @@ export function mountStage2App(root: HTMLElement): void {
   let currentAgreed: boolean | null = null;
   let currentCoachNote = "";
   let currentCreatedAt = "";
+  let currentBaseline: BaselineSummary | null = null;
+  let currentSavedSession: Session | null = null;
   let adviceOpSeq = 0;
+
+  async function copyTextWithFallback(
+    text: string,
+    statusEl: HTMLElement,
+    fallbackEl: HTMLTextAreaElement
+  ): Promise<void> {
+    fallbackEl.classList.add("hidden");
+    statusEl.classList.remove("hidden");
+    try {
+      await navigator.clipboard.writeText(text);
+      statusEl.textContent = "コピーしました。新しいチャットに貼り付けてください";
+    } catch {
+      statusEl.textContent =
+        "自動コピーに失敗しました。下の欄を選択してコピーしてください。";
+      fallbackEl.value = text;
+      fallbackEl.classList.remove("hidden");
+      fallbackEl.select();
+    }
+  }
 
   selectFocusMetric.value = focusMetric ?? "";
   selectFocusMetric.addEventListener("change", () => {
@@ -1502,6 +1548,7 @@ export function mountStage2App(root: HTMLElement): void {
       r.sessionId,
       currentVideo
     );
+    currentBaseline = baseline;
 
     const effectiveSummary =
       r.settings.view === "side"
@@ -1604,6 +1651,7 @@ export function mountStage2App(root: HTMLElement): void {
       agreed: agreedSnapshot,
       coachNote: coachNoteSnapshot,
     };
+    currentSavedSession = session;
 
     try {
       await saveSession(session);
@@ -2991,6 +3039,65 @@ export function mountStage2App(root: HTMLElement): void {
   inputCoachNote.addEventListener("change", () => {
     currentCoachNote = inputCoachNote.value.trim();
     void updateAdviceAndSaveSession();
+  });
+
+  // 6.7 この滑りを相談（コピー）
+  btnCopySingleAi.addEventListener("click", () => {
+    if (!currentSavedSession) return;
+    const text = buildSingleConsultationText(currentSavedSession, currentBaseline);
+    void copyTextWithFallback(text, singleCopyStatus, singleCopyFallback);
+  });
+
+  // 6.7 今日のまとめを相談（コピー）
+  btnCopyDailyAi.addEventListener("click", async () => {
+    try {
+      cachedSessions = await getAllSessions();
+    } catch {
+      cachedSessions = [];
+    }
+    const now = new Date();
+    const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+      2,
+      "0"
+    )}-${String(now.getDate()).padStart(2, "0")}`;
+    const todayUtc = now.toISOString().slice(0, 10);
+    let res = buildDailySummaryConsultationText(cachedSessions, todayLocal);
+    if (res.count === 0 && todayUtc !== todayLocal) {
+      res = buildDailySummaryConsultationText(cachedSessions, todayUtc);
+    }
+    if (res.count === 0) {
+      dailyCopyStatus.textContent = "今日の記録がまだありません。";
+      dailyCopyStatus.classList.remove("hidden");
+      dailyCopyFallback.classList.add("hidden");
+      return;
+    }
+    await copyTextWithFallback(res.text, dailyCopyStatus, dailyCopyFallback);
+  });
+
+  // 6.7 最も差が出た場面の画像を保存（ブラウザ内ダウンロードのみ）
+  btnSaveKeyframeImg.addEventListener("click", async () => {
+    if (!currentResult) return;
+    stopPlayback();
+    let targetIdx = currentFrameIndex;
+    if (
+      currentAdvice.kind === "fix" &&
+      currentAdvice.turnIndex >= 0 &&
+      currentAdvice.turnIndex < currentResult.turns.length
+    ) {
+      const turn = currentResult.turns[currentAdvice.turnIndex];
+      const midT = (turn.startSec + turn.endSec) / 2;
+      targetIdx = findNearestFrameIndex(midT);
+    }
+    await renderResultFrame(targetIdx);
+    resultCanvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `form-keyframe-${Date.now()}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }, "image/png");
   });
 
   showScreen("setup");
