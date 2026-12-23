@@ -40,7 +40,14 @@ import type {
 } from "../types";
 import { buildFrameTimestamps, seekVideo } from "../video/frames";
 import { drawMetricsChart } from "./chart";
-import { drawSelectionBox, drawSkeletonOverlay } from "./skeleton";
+import {
+  computeZoomViewRect,
+  drawSelectionBox,
+  drawSkeletonOverlay,
+  mapLandmarksToView,
+  mapRectToView,
+  type DotSizePreset,
+} from "./skeleton";
 import { runSkeletonVerificationView } from "./verifyView";
 
 type ScreenMode = "setup" | "analyzing" | "reselect" | "result" | "verify";
@@ -293,6 +300,18 @@ export function mountStage2App(root: HTMLElement): void {
               </div>
 
               <label class="checkbox-row" style="margin-top: 8px;">
+                <input id="chk-zoom-skier" type="checkbox" />
+                選手を拡大（画面の高さの約7割に拡大表示）
+              </label>
+              <div class="field" style="margin: 6px 0;">
+                <label>点の大きさ</label>
+                <div class="segmented-3">
+                  <button id="btn-dot-small" type="button">小</button>
+                  <button id="btn-dot-medium" type="button" class="btn-active">中</button>
+                  <button id="btn-dot-large" type="button">大</button>
+                </div>
+              </div>
+              <label class="checkbox-row">
                 <input id="chk-show-crop" type="checkbox" checked />
                 切り抜き枠（緑の破線）を表示する
               </label>
@@ -513,6 +532,10 @@ export function mountStage2App(root: HTMLElement): void {
   const btnSpeed025 = root.querySelector<HTMLButtonElement>("#btn-speed-025")!;
   const btnSpeed050 = root.querySelector<HTMLButtonElement>("#btn-speed-050")!;
   const btnSpeed100 = root.querySelector<HTMLButtonElement>("#btn-speed-100")!;
+  const chkZoomSkier = root.querySelector<HTMLInputElement>("#chk-zoom-skier")!;
+  const btnDotSmall = root.querySelector<HTMLButtonElement>("#btn-dot-small")!;
+  const btnDotMedium = root.querySelector<HTMLButtonElement>("#btn-dot-medium")!;
+  const btnDotLarge = root.querySelector<HTMLButtonElement>("#btn-dot-large")!;
   const chkShowCrop = root.querySelector<HTMLInputElement>("#chk-show-crop")!;
   const chkShowLabels = root.querySelector<HTMLInputElement>("#chk-show-labels")!;
 
@@ -603,6 +626,8 @@ export function mountStage2App(root: HTMLElement): void {
   let playTimerId: number | null = null;
   let isSeekingResult = false;
   let addTurnSide: Side = "left";
+  let dotSize: DotSizePreset = "medium";
+  let lastResultViewRect: Rect | null = null;
 
   // カメラ傾き ρ 指定モード（下→上の2点クリック）
   let rollPickMode = false;
@@ -1774,14 +1799,25 @@ export function mountStage2App(root: HTMLElement): void {
 
   resultCanvas.addEventListener("click", (e) => {
     if (!rollPickMode || !currentResult) return;
-    const pt = clientToCanvasCoords(resultCanvas, e.clientX, e.clientY);
+    const canvasPt = clientToCanvasCoords(resultCanvas, e.clientX, e.clientY);
+    // 拡大表示中でも元動画の座標に直して傾きを計算する
+    const vr = lastResultViewRect ?? {
+      x: 0,
+      y: 0,
+      width: currentResult.videoWidth,
+      height: currentResult.videoHeight,
+    };
+    const pt: Point2D = {
+      x: vr.x + (canvasPt.x / Math.max(1, resultCanvas.width)) * vr.width,
+      y: vr.y + (canvasPt.y / Math.max(1, resultCanvas.height)) * vr.height,
+    };
     if (!rollBottomPt) {
       rollBottomPt = pt;
       rollPickBanner.textContent =
         "2点目：同じ物の「上端」をクリックしてください。";
       const ctx = resultCanvas.getContext("2d")!;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
+      ctx.arc(canvasPt.x, canvasPt.y, 7, 0, Math.PI * 2);
       ctx.fillStyle = "#10b981";
       ctx.fill();
       return;
@@ -1879,18 +1915,58 @@ export function mountStage2App(root: HTMLElement): void {
       resultCanvas.width = currentResult.videoWidth;
       resultCanvas.height = currentResult.videoHeight;
       const ctx = resultCanvas.getContext("2d")!;
+
+      const viewRect: Rect = chkZoomSkier.checked
+        ? computeZoomViewRect({
+            landmarks: frame.landmarks,
+            cropRect: frame.cropRect,
+            videoWidth: currentResult.videoWidth,
+            videoHeight: currentResult.videoHeight,
+            targetHeightRatio: 0.7,
+          })
+        : {
+            x: 0,
+            y: 0,
+            width: currentResult.videoWidth,
+            height: currentResult.videoHeight,
+          };
+      lastResultViewRect = viewRect;
+
       ctx.drawImage(
         video,
+        viewRect.x,
+        viewRect.y,
+        viewRect.width,
+        viewRect.height,
         0,
         0,
-        currentResult.videoWidth,
-        currentResult.videoHeight
+        resultCanvas.width,
+        resultCanvas.height
       );
-      drawSkeletonOverlay(ctx, frame.landmarks, frame.cropRect, {
+
+      const drawLandmarks = chkZoomSkier.checked
+        ? mapLandmarksToView(
+            frame.landmarks,
+            viewRect,
+            resultCanvas.width,
+            resultCanvas.height
+          )
+        : frame.landmarks;
+      const drawCrop = chkZoomSkier.checked
+        ? mapRectToView(
+            frame.cropRect,
+            viewRect,
+            resultCanvas.width,
+            resultCanvas.height
+          )
+        : frame.cropRect;
+
+      drawSkeletonOverlay(ctx, drawLandmarks, drawCrop, {
         showCrop: chkShowCrop.checked,
         showLabels: chkShowLabels.checked,
-        videoWidth: currentResult.videoWidth,
-        videoHeight: currentResult.videoHeight,
+        dotSize,
+        videoWidth: resultCanvas.width,
+        videoHeight: resultCanvas.height,
       });
 
       const metricSnippet =
@@ -1977,6 +2053,21 @@ export function mountStage2App(root: HTMLElement): void {
     stopPlayback();
     void renderResultFrame(parseInt(resultSeek.value, 10));
   });
+
+  chkZoomSkier.addEventListener("change", () => {
+    void renderResultFrame(currentFrameIndex);
+  });
+
+  function setDotSize(preset: DotSizePreset, activeBtn: HTMLButtonElement): void {
+    dotSize = preset;
+    for (const btn of [btnDotSmall, btnDotMedium, btnDotLarge]) {
+      btn.classList.toggle("btn-active", btn === activeBtn);
+    }
+    void renderResultFrame(currentFrameIndex);
+  }
+  btnDotSmall.addEventListener("click", () => setDotSize("small", btnDotSmall));
+  btnDotMedium.addEventListener("click", () => setDotSize("medium", btnDotMedium));
+  btnDotLarge.addEventListener("click", () => setDotSize("large", btnDotLarge));
 
   chkShowCrop.addEventListener("change", () => {
     void renderResultFrame(currentFrameIndex);
@@ -2124,6 +2215,7 @@ export function mountStage2App(root: HTMLElement): void {
       video,
       rawFrames: currentResult.rawFrames,
       detector,
+      dotSize,
       onBack: () => {
         showScreen("result");
         void renderResultFrame(currentFrameIndex);

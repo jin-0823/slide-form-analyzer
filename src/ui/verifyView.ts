@@ -8,7 +8,7 @@ import {
 import type { PoseDetector } from "../pose/detector";
 import type { JointName, PoseFrame } from "../types";
 import { seekVideo } from "../video/frames";
-import { drawSkeletonOverlay } from "./skeleton";
+import { drawSkeletonOverlay, type DotSizePreset } from "./skeleton";
 
 const JOINT_LABELS: [JointName, string][] = [
   ["leftShoulder", "左肩"],
@@ -50,10 +50,12 @@ export async function runSkeletonVerificationView(
     video: HTMLVideoElement;
     rawFrames: PoseFrame[];
     detector: PoseDetector;
+    dotSize?: DotSizePreset;
     onBack: () => void;
   }
 ): Promise<void> {
   const { video, rawFrames, detector, onBack } = params;
+  const dotSize: DotSizePreset = params.dotSize ?? "medium";
   const indices = pickEvenlySpacedIndices(rawFrames.length, 20);
   const selectedFrames = indices.map((idx) => ({
     frameIdx: idx,
@@ -362,6 +364,7 @@ export async function runSkeletonVerificationView(
       drawSkeletonOverlay(ctx, mapped, null, {
         showCrop: false,
         showLabels: false,
+        dotSize,
         videoWidth: src.width,
         videoHeight: src.height,
       });
