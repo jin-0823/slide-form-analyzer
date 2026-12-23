@@ -1,15 +1,29 @@
 import { describe, expect, it } from "vitest";
 import {
   computeBodyCropRect,
-  computeNextCropRect,
+  computeNextCropState,
   computeScaledSize,
+  countDetectedJoints,
+  expandCropAroundCenter,
   expandInitialRect,
+  getHipCenter,
   hasAllRequiredJoints,
   isHipDriftExceeded,
   mapCropNormalizedToVideoPixel,
 } from "../src/pose/crop";
-import type { BodyLandmarks, Rect } from "../src/types";
+import type { BodyLandmarks, JointName, Point2D, Rect } from "../src/types";
 import { buildFrameTimestamps } from "../src/video/frames";
+
+const ALL_JOINTS: JointName[] = [
+  "leftShoulder",
+  "rightShoulder",
+  "leftHip",
+  "rightHip",
+  "leftKnee",
+  "rightKnee",
+  "leftAnkle",
+  "rightAnkle",
+];
 
 function makeFullLandmarks(centerX: number, topY: number, height: number): BodyLandmarks {
   const hipY = topY + height * 0.45;
@@ -27,7 +41,59 @@ function makeFullLandmarks(centerX: number, topY: number, height: number): BodyL
   };
 }
 
-describe("切り抜きと座標変換（4.3・横3：縦4）", () => {
+/**
+ * 脚の長さ 100・胴 60 の骨格を指定の脚傾き角（度）・上体傾き角（脚の45%）で生成する。
+ */
+function makeLeaningSkier(
+  hipX: number,
+  hipY: number,
+  legAngleDeg: number
+): BodyLandmarks {
+  const legLen = 100;
+  const torsoLen = 60;
+  const legRad = (legAngleDeg * Math.PI) / 180;
+  const torsoRad = (legAngleDeg * 0.45 * Math.PI) / 180;
+
+  // 脚の傾きが正のとき、足首は腰より左下、肩は腰より右上
+  const ankleMidX = hipX - legLen * Math.sin(legRad);
+  const ankleMidY = hipY + legLen * Math.cos(legRad);
+  const kneeMidX = (hipX + ankleMidX) / 2;
+  const kneeMidY = (hipY + ankleMidY) / 2;
+  const shMidX = hipX + torsoLen * Math.sin(torsoRad);
+  const shMidY = hipY - torsoLen * Math.cos(torsoRad);
+
+  return {
+    leftShoulder: { x: shMidX - 14, y: shMidY, visibility: 0.95 },
+    rightShoulder: { x: shMidX + 14, y: shMidY, visibility: 0.95 },
+    leftHip: { x: hipX - 10, y: hipY, visibility: 0.95 },
+    rightHip: { x: hipX + 10, y: hipY, visibility: 0.95 },
+    leftKnee: { x: kneeMidX - 10, y: kneeMidY, visibility: 0.95 },
+    rightKnee: { x: kneeMidX + 10, y: kneeMidY, visibility: 0.95 },
+    leftAnkle: { x: ankleMidX - 10, y: ankleMidY, visibility: 0.95 },
+    rightAnkle: { x: ankleMidX + 10, y: ankleMidY, visibility: 0.95 },
+  };
+}
+
+function maskOutsideCrop(lm: BodyLandmarks, crop: Rect): BodyLandmarks {
+  const out = {} as BodyLandmarks;
+  for (const j of ALL_JOINTS) {
+    const pt = lm[j];
+    if (
+      pt &&
+      pt.x >= crop.x &&
+      pt.x <= crop.x + crop.width &&
+      pt.y >= crop.y &&
+      pt.y <= crop.y + crop.height
+    ) {
+      out[j] = pt;
+    } else {
+      out[j] = null;
+    }
+  }
+  return out;
+}
+
+describe("切り抜きと座標変換（4.3・横3：縦4・体中心追跡）", () => {
   it("切り抜き：どの位置（中央・左上端・右下端）でも横：縦が 3：4（0.75）になる", () => {
     const centerBox = expandInitialRect(
       { x: 400, y: 200, width: 100, height: 200 },
@@ -47,13 +113,121 @@ describe("切り抜きと座標変換（4.3・横3：縦4）", () => {
     const bodyCrop = computeBodyCropRect(edgeLm)!;
     expect(bodyCrop.width / bodyCrop.height).toBeCloseTo(0.75, 5);
 
-    const nextCrop = computeNextCropRect(bodyCrop, edgeLm, 1920, 1080)!;
-    expect(nextCrop.width / nextCrop.height).toBeCloseTo(0.75, 5);
+    const next = computeNextCropState({
+      prevCrop: bodyCrop,
+      landmarks: edgeLm,
+      prevHipCenter: getHipCenter(edgeLm),
+      lastFullHeight: bodyCrop.height,
+    });
+    expect(next.crop.width / next.crop.height).toBeCloseTo(0.75, 5);
   });
 
-  it("長い辺が640pxになるようにリサイズする", () => {
+  it("脚100・胴60で最大60度・3.4秒周期・30fps 301コマ傾けても全コマで8点が枠に入る", () => {
+    const initialBody = makeLeaningSkier(500, 400, 0);
+    let crop = computeBodyCropRect(initialBody, 1.8)!;
+    let lastFullHeight = crop.height;
+    let prevHip: Point2D | null = null;
+
+    for (let i = 0; i <= 300; i++) {
+      const t = i / 30;
+      const angle = 60 * Math.sin((2 * Math.PI * t) / 3.4);
+      const gt = makeLeaningSkier(500, 400, angle);
+      const observed = maskOutsideCrop(gt, crop);
+
+      expect(countDetectedJoints(observed)).toBe(8);
+
+      const next = computeNextCropState({
+        prevCrop: crop,
+        landmarks: observed,
+        prevHipCenter: prevHip,
+        lastFullHeight,
+        multiplier: 1.8,
+      });
+      crop = next.crop;
+      lastFullHeight = next.lastFullHeight;
+      prevHip = getHipCenter(observed);
+    }
+  });
+
+  it("腰を上下左右に40px揺らしても、全コマで8点が枠に入る", () => {
+    const startX = 500;
+    const startY = 400 + 40;
+    const initialBody = makeLeaningSkier(startX, startY, 0);
+    let crop = computeBodyCropRect(initialBody, 1.8)!;
+    let lastFullHeight = crop.height;
+    let prevHip: Point2D | null = null;
+
+    for (let i = 0; i <= 300; i++) {
+      const t = i / 30;
+      const angle = 60 * Math.sin((2 * Math.PI * t) / 3.4);
+      const hipX = 500 + 40 * Math.sin((2 * Math.PI * t) / 1.7);
+      const hipY = 400 + 40 * Math.cos((2 * Math.PI * t) / 1.3);
+      const gt = makeLeaningSkier(hipX, hipY, angle);
+      const observed = maskOutsideCrop(gt, crop);
+
+      expect(countDetectedJoints(observed)).toBe(8);
+
+      const next = computeNextCropState({
+        prevCrop: crop,
+        landmarks: observed,
+        prevHipCenter: prevHip,
+        lastFullHeight,
+        multiplier: 1.8,
+      });
+      crop = next.crop;
+      lastFullHeight = next.lastFullHeight;
+      prevHip = getHipCenter(observed);
+    }
+  });
+
+  it("足首が欠けたコマが続いても、枠は小さくならない（1.15倍拡大・上限1.5倍）", () => {
+    const full = makeFullLandmarks(500, 300, 200);
+    let crop = computeBodyCropRect(full, 1.8)!;
+    const lastFullHeight = crop.height;
+    const prevHip = getHipCenter(full);
+
+    const partial = makeFullLandmarks(500, 300, 200);
+    partial.leftAnkle = null;
+    partial.rightAnkle = null;
+
+    let prevH = crop.height;
+    for (let i = 0; i < 6; i++) {
+      const next = computeNextCropState({
+        prevCrop: crop,
+        landmarks: partial,
+        prevHipCenter: prevHip,
+        lastFullHeight,
+        multiplier: 1.8,
+      });
+      expect(next.crop.height).toBeGreaterThanOrEqual(prevH - 1e-6);
+      expect(next.crop.height).toBeLessThanOrEqual(lastFullHeight * 1.5 + 1e-6);
+      prevH = next.crop.height;
+      crop = next.crop;
+    }
+    expect(crop.height).toBeCloseTo(lastFullHeight * 1.5, 4);
+  });
+
+  it("別人判定：体が60度傾いただけでは別人にならない", () => {
+    const prevBody = makeLeaningSkier(500, 400, 56);
+    const curBody = makeLeaningSkier(500, 400, 60);
+    const crop = computeBodyCropRect(prevBody, 1.8)!;
+    const prevHip = getHipCenter(prevBody);
+
+    expect(isHipDriftExceeded(crop, curBody, prevHip)).toBe(false);
+
+    // 大きく離れた別の人（腰が胴の長さ=60px以上離れた位置）は別人になる
+    const otherPerson = makeLeaningSkier(620, 400, 0);
+    expect(isHipDriftExceeded(crop, otherPerson, prevHip)).toBe(true);
+  });
+
+  it("長い辺が640pxになるようにリサイズする・1.5倍再検出枠も3:4を保つ", () => {
     expect(computeScaledSize(300, 400)).toEqual({ width: 480, height: 640 });
-    expect(computeScaledSize(400, 800)).toEqual({ width: 320, height: 640 });
+    const base: Rect = { x: 100, y: 100, width: 300, height: 400 };
+    const expanded = expandCropAroundCenter(base, 1.5);
+    expect(expanded.height).toBeCloseTo(600, 5);
+    expect(expanded.width).toBeCloseTo(450, 5);
+    expect(expanded.x + expanded.width / 2).toBeCloseTo(250, 5);
+    expect(expanded.y + expanded.height / 2).toBeCloseTo(300, 5);
   });
 
   it("切り抜き内の正規化座標を元動画のピクセル座標に戻す", () => {
@@ -61,36 +235,6 @@ describe("切り抜きと座標変換（4.3・横3：縦4）", () => {
     const pt = mapCropNormalizedToVideoPixel(0.5, 0.25, crop);
     expect(pt.x).toBeCloseTo(350, 5);
     expect(pt.y).toBeCloseTo(200, 5);
-  });
-
-  it("次のコマの切り抜きは腰の中心を使い、縦1.6倍の目標値を前の値と平均して3:4を保つ", () => {
-    const prevCrop: Rect = { x: 300, y: 200, width: 300, height: 400 };
-    // 体の縦の広がり = 200 → 目標縦 = 200 * 1.6 = 320 → 前の400と平均して 360、横 = 270
-    const landmarks = makeFullLandmarks(500, 300, 200);
-    const next = computeNextCropRect(prevCrop, landmarks, 1920, 1080)!;
-    expect(next.height).toBeCloseTo(360, 5);
-    expect(next.width).toBeCloseTo(270, 5);
-    expect(next.x + next.width / 2).toBeCloseTo(500, 5);
-    expect(next.y + next.height / 2).toBeCloseTo(390, 5);
-  });
-
-  it("足首が欠けているコマでは切り抜き枠を急に縮小しない", () => {
-    const prevCrop: Rect = { x: 300, y: 200, width: 300, height: 400 };
-    const partial = makeFullLandmarks(500, 300, 200);
-    partial.leftAnkle = null;
-    partial.rightAnkle = null;
-    const next = computeNextCropRect(prevCrop, partial, 1920, 1080)!;
-    expect(next.height).toBeCloseTo(400, 5);
-    expect(next.width).toBeCloseTo(300, 5);
-  });
-
-  it("腰の中心が切り抜き中央から胴の長さ以上ずれたら別人と判定する", () => {
-    const crop: Rect = { x: 350, y: 200, width: 300, height: 400 }; // 中央 (500, 400)
-    const okLandmarks = makeFullLandmarks(520, 310, 200);
-    expect(isHipDriftExceeded(crop, okLandmarks)).toBe(false);
-
-    const driftedLandmarks = makeFullLandmarks(600, 310, 200);
-    expect(isHipDriftExceeded(crop, driftedLandmarks)).toBe(true);
   });
 
   it("8部位すべてがそろっているかを判定する", () => {

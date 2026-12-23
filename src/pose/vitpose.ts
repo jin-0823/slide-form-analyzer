@@ -7,7 +7,13 @@ import {
   type Tensor,
 } from "@huggingface/transformers";
 import { CONFIG } from "../config";
-import type { BodyLandmarks, JointName, LandmarkPoint, Rect } from "../types";
+import type {
+  BodyLandmarks,
+  JointName,
+  LandmarkPoint,
+  Point2D,
+  Rect,
+} from "../types";
 import { hasAllRequiredJoints, isHipDriftExceeded } from "./crop";
 
 /**
@@ -171,7 +177,8 @@ export class VitPoseDetector {
 
   async detectCanvas(
     canvas: HTMLCanvasElement,
-    crop: Rect
+    crop: Rect,
+    prevHipCenter?: Point2D | null
   ): Promise<{
     landmarks: BodyLandmarks | null;
     hasAllRequiredJoints: boolean;
@@ -221,8 +228,8 @@ export class VitPoseDetector {
       };
     }
 
-    // 4.3 (5) 腰の中心が中央から胴の長さ以上ずれていたら別人判定として null にする
-    if (isHipDriftExceeded(crop, body)) {
+    // 4.3 (6) 直前の腰の位置（初回・囲み直し直後は枠中央）から胴の長さ以上ずれていたら別人判定
+    if (isHipDriftExceeded(crop, body, prevHipCenter)) {
       return {
         landmarks: null,
         hasAllRequiredJoints: false,

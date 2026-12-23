@@ -32,6 +32,19 @@ export function make3By4Rect(
 }
 
 /**
+ * 同じ中心を保ったまま、縦横を指定倍率（既定 1.5 倍）に広げた 3:4 矩形を返す。
+ * 1点でも欠けたコマの再検出（4.3 (5)）に使う。
+ */
+export function expandCropAroundCenter(
+  crop: Rect,
+  scale: number = CONFIG.CROP_RETRY_EXPAND_SCALE
+): Rect {
+  const cx = crop.x + crop.width / 2;
+  const cy = crop.y + crop.height / 2;
+  return make3By4Rect(cx, cy, crop.height * scale);
+}
+
+/**
  * 4.3 (1) 最初のコマの1回目用：囲まれた四角を縦横 1.5 倍に広げ、横3：縦4 に整える。
  */
 export function expandInitialRect(
@@ -105,12 +118,33 @@ export function distance2D(a: Point2D, b: Point2D): number {
 }
 
 /**
- * 4.3 (5) 切り抜きの中で、腰の中心が中央から胴の長さ以上ずれたら、
- * 別の人を拾った疑いがあるので true を返す【仮】。
+ * 検出できた関節点の個数（0〜8）を返す。
+ */
+export function countDetectedJoints(landmarks: BodyLandmarks | null): number {
+  if (!landmarks) return 0;
+  let count = 0;
+  for (const joint of ALL_JOINTS) {
+    if (landmarks[joint] !== null) count++;
+  }
+  return count;
+}
+
+/**
+ * 必要な8部位がすべて非 null かを判定する。
+ */
+export function hasAllRequiredJoints(landmarks: BodyLandmarks): boolean {
+  return ALL_JOINTS.every((joint) => landmarks[joint] !== null);
+}
+
+/**
+ * 4.3 (6) 別人の判定（腰のずれ）：
+ * 直前に検出できた腰の位置（prevHipCenter）と比べて胴の長さ以上ずれたら true【仮】。
+ * 最初のコマと囲み直しの直後（prevHipCenter が null/undefined）だけは枠の中央と比べる。
  */
 export function isHipDriftExceeded(
   crop: Rect,
   landmarks: BodyLandmarks,
+  prevHipCenter?: Point2D | null,
   ratio: number = CONFIG.HIP_DRIFT_TORSO_RATIO
 ): boolean {
   const hipCenter = getHipCenter(landmarks);
@@ -122,33 +156,29 @@ export function isHipDriftExceeded(
   if (torsoLength <= 0) {
     return false;
   }
-  const cropCenter: Point2D = {
+  const refPoint: Point2D = prevHipCenter ?? {
     x: crop.x + crop.width / 2,
     y: crop.y + crop.height / 2,
   };
-  const drift = distance2D(hipCenter, cropCenter);
+  const drift = distance2D(hipCenter, refPoint);
   return drift >= torsoLength * ratio;
 }
 
 /**
- * 4.3 (4) 検出した点の広がりから、目標の切り抜き縦長さを求める。
- * 縦の長さ = max(縦の広がり, 横の広がり ÷ 0.75) × 倍率【仮】
- * 肩と足首のどちらかが欠けている場合は null を返す。
+ * 非 null の点を囲む四角（minX..maxX, minY..maxY）の中心と広がりを求める。
  */
-function computeBodyTargetHeight(
-  landmarks: BodyLandmarks,
-  multiplier: number
-): number | null {
-  const hasUpper =
-    landmarks.leftShoulder !== null || landmarks.rightShoulder !== null;
-  const hasLower =
-    landmarks.leftAnkle !== null || landmarks.rightAnkle !== null;
-  if (!hasUpper || !hasLower) return null;
-
+function computePointsBounds(landmarks: BodyLandmarks): {
+  centerX: number;
+  centerY: number;
+  vertSpread: number;
+  horizSpread: number;
+  count: number;
+} {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
+  let count = 0;
   for (const joint of ALL_JOINTS) {
     const pt = landmarks[joint];
     if (!pt) continue;
@@ -156,50 +186,94 @@ function computeBodyTargetHeight(
     if (pt.x > maxX) maxX = pt.x;
     if (pt.y < minY) minY = pt.y;
     if (pt.y > maxY) maxY = pt.y;
+    count++;
   }
-
-  const vertSpread = maxY - minY;
-  const horizSpread = maxX - minX;
-  const base = Math.max(vertSpread, horizSpread / CONFIG.CROP_ASPECT_RATIO);
-  return base > 1 ? base * multiplier : null;
+  return {
+    centerX: count > 0 ? (minX + maxX) / 2 : 0,
+    centerY: count > 0 ? (minY + maxY) / 2 : 0,
+    vertSpread: count >= 2 ? maxY - minY : 0,
+    horizSpread: count >= 2 ? maxX - minX : 0,
+    count,
+  };
 }
 
 /**
- * 4.3 (1) 最初のコマおよび囲み直し時の2回目検出用に、検出した体から直接 3:4 切り抜き枠を作る。
+ * 4.3 (1) 最初のコマおよび囲み直し時の2回目検出用に、
+ * 検出した点の中心（8点そろっていれば8点の中心）と max(縦広がり, 横広がり/0.75) × 倍率 で
+ * 横3：縦4 の切り抜き枠を作る。
  */
 export function computeBodyCropRect(
   landmarks: BodyLandmarks,
   multiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER
 ): Rect | null {
-  const hipCenter = getHipCenter(landmarks);
-  const targetH = computeBodyTargetHeight(landmarks, multiplier);
-  if (!hipCenter || targetH === null) return null;
-  return make3By4Rect(hipCenter.x, hipCenter.y, targetH);
+  const b = computePointsBounds(landmarks);
+  if (b.count < 2) return null;
+  const base = Math.max(b.vertSpread, b.horizSpread / CONFIG.CROP_ASPECT_RATIO);
+  if (base <= 1) return null;
+  return make3By4Rect(b.centerX, b.centerY, base * multiplier);
+}
+
+export interface NextCropUpdate {
+  crop: Rect;
+  lastFullHeight: number;
 }
 
 /**
  * 4.3 (4) 次のコマの切り抜き領域（横3：縦4）を求める。
- * 直前の腰の中心を中心に、縦は max(縦の広がり, 横の広がり ÷ 0.75) × 倍率、横はその 0.75 倍。
- * 大きさは前の値と平均し、急に変えない。肩と足首のどちらかが欠けたコマでは大きさを変えない。
+ * - 8点すべて検出できたコマ：8点を囲む四角の中心を次の中心にし、
+ *   縦 = max(縦の広がり, 横の広がり ÷ 0.75) × 倍率。
+ *   大きくするときはすぐ変え、小さくするときだけ前の値と平均する。
+ * - 1点でも欠けたコマ（landmarks === null 含む）：
+ *   広がりから大きさを計算しない。枠の中心は腰が動いた分だけ動かし（腰が見えなければ動かさない）、
+ *   縦は 1.15 倍に広げる（上限は最後に8点そろったときに決めた大きさの 1.5 倍）。
  */
-export function computeNextCropRect(
-  prevCrop: Rect,
-  landmarks: BodyLandmarks,
-  _videoWidth: number,
-  _videoHeight: number,
-  multiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER
-): Rect | null {
-  const hipCenter = getHipCenter(landmarks);
-  if (!hipCenter) {
-    return null;
+export function computeNextCropState(params: {
+  prevCrop: Rect;
+  landmarks: BodyLandmarks | null;
+  prevHipCenter: Point2D | null;
+  lastFullHeight: number;
+  multiplier?: number;
+}): NextCropUpdate {
+  const { prevCrop, landmarks, prevHipCenter, lastFullHeight } = params;
+  const multiplier = params.multiplier ?? CONFIG.CROP_BODY_HEIGHT_MULTIPLIER;
+
+  if (landmarks && hasAllRequiredJoints(landmarks)) {
+    const b = computePointsBounds(landmarks);
+    const base = Math.max(
+      b.vertSpread,
+      b.horizSpread / CONFIG.CROP_ASPECT_RATIO
+    );
+    const targetH = base > 1 ? base * multiplier : prevCrop.height;
+    // 大きくするときはすぐ変える。小さくするときだけ前の値と平均する
+    const nextH =
+      targetH >= prevCrop.height ? targetH : (targetH + prevCrop.height) / 2;
+    return {
+      crop: make3By4Rect(b.centerX, b.centerY, nextH),
+      lastFullHeight: nextH,
+    };
   }
 
-  const prevHeight = prevCrop.height;
-  const targetHeight = computeBodyTargetHeight(landmarks, multiplier);
-  const nextHeight =
-    targetHeight !== null ? (targetHeight + prevHeight) / 2 : prevHeight;
+  // 1点でも欠けたコマ：中心は腰が動いた分だけ動かし、縦は 1.15 倍（上限 lastFullHeight * 1.5）
+  let cx = prevCrop.x + prevCrop.width / 2;
+  let cy = prevCrop.y + prevCrop.height / 2;
+  if (landmarks && prevHipCenter) {
+    const curHip = getHipCenter(landmarks);
+    if (curHip) {
+      cx += curHip.x - prevHipCenter.x;
+      cy += curHip.y - prevHipCenter.y;
+    }
+  }
 
-  return make3By4Rect(hipCenter.x, hipCenter.y, nextHeight);
+  const maxH = lastFullHeight * CONFIG.CROP_MISSING_MAX_SCALE;
+  const nextH = Math.min(
+    prevCrop.height * CONFIG.CROP_MISSING_EXPAND_SCALE,
+    maxH
+  );
+
+  return {
+    crop: make3By4Rect(cx, cy, Math.max(nextH, prevCrop.height)),
+    lastFullHeight,
+  };
 }
 
 /**
@@ -244,11 +318,4 @@ export function drawPaddedCropToCanvas(
     dstW,
     dstH
   );
-}
-
-/**
- * 必要な8部位がすべて非 null かを判定する。
- */
-export function hasAllRequiredJoints(landmarks: BodyLandmarks): boolean {
-  return ALL_JOINTS.every((joint) => landmarks[joint] !== null);
 }

@@ -19,8 +19,14 @@ export const CONFIG = {
   /** 切り抜きの縦横比（横：縦 = 3：4） */
   CROP_ASPECT_RATIO: 0.75,
   /** 【仮】次のコマの切り抜き縦長さ = max(縦広がり, 横広がり / 0.75) × この倍率 */
-  CROP_BODY_HEIGHT_MULTIPLIER: 1.6,
-  /** 【仮】切り抜き中央から腰の中心がこの倍率 × 胴の長さ以上ずれたら別人とみなして null にする */
+  CROP_BODY_HEIGHT_MULTIPLIER: 1.8,
+  /** 【仮】1点でも欠けたコマで次の枠の縦長さを広げる倍率 */
+  CROP_MISSING_EXPAND_SCALE: 1.15,
+  /** 【仮】欠け時の枠拡大の上限（最後に8点そろったときの縦長さに対する倍率） */
+  CROP_MISSING_MAX_SCALE: 1.5,
+  /** 1点でも欠けたコマで同コマを1回だけ検出し直すときの枠拡大倍率 */
+  CROP_RETRY_EXPAND_SCALE: 1.5,
+  /** 【仮】腰の中心が直前（初回・囲み直し直後は枠中央）からこの倍率 × 胴の長さ以上ずれたら別人とみなして null にする */
   HIP_DRIFT_TORSO_RATIO: 1.0,
   /** 連続して検出できなかったときに囲み直しを求めるコマ数 */
   MAX_CONSECUTIVE_MISSES: 10,

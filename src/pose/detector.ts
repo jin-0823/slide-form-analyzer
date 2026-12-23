@@ -4,6 +4,7 @@ import type {
   BodyLandmarks,
   JointName,
   LandmarkPoint,
+  Point2D,
   PoseModelVariant,
   Rect,
 } from "../types";
@@ -147,7 +148,8 @@ export class PoseDetector {
    */
   async detectInCrop(
     video: HTMLVideoElement,
-    crop: Rect
+    crop: Rect,
+    prevHipCenter?: Point2D | null
   ): Promise<DetectionOutcome> {
     const scaled = computeScaledSize(
       crop.width,
@@ -175,7 +177,7 @@ export class PoseDetector {
       if (!this.vitpose) {
         throw new Error("VitPoseDetector が初期化されていません");
       }
-      return this.vitpose.detectCanvas(this.canvas, crop);
+      return this.vitpose.detectCanvas(this.canvas, crop, prevHipCenter);
     }
 
     if (!this.landmarker) {
@@ -213,8 +215,8 @@ export class PoseDetector {
       }
     }
 
-    // 4.3 (5) 腰の中心が中央から胴の長さ以上ずれていたら別人判定として null にする
-    if (isHipDriftExceeded(crop, body)) {
+    // 4.3 (6) 直前の腰の位置（初回・囲み直し直後は枠中央）から胴の長さ以上ずれていたら別人判定
+    if (isHipDriftExceeded(crop, body, prevHipCenter)) {
       return {
         landmarks: null,
         hasAllRequiredJoints: false,

@@ -236,4 +236,6 @@ export interface Stage2Result {
   modelVariant: PoseModelVariant;
   /** 使用した切り抜き倍率 */
   cropMultiplier: number;
+  /** 1点でも欠けて同じコマを1.5倍枠で検出し直したコマ数 */
+  retryCount: number;
 }

@@ -33,8 +33,11 @@ import { detectTurns } from "../analysis/turns";
 import { CONFIG } from "../config";
 import {
   computeBodyCropRect,
-  computeNextCropRect,
+  computeNextCropState,
+  countDetectedJoints,
+  expandCropAroundCenter,
   expandInitialRect,
+  getHipCenter,
 } from "../pose/crop";
 import { PoseDetector } from "../pose/detector";
 import {
@@ -297,10 +300,10 @@ export function mountStage2App(root: HTMLElement): void {
             <div class="field">
               <label>切り抜き倍率（体の広がり × 倍率・横3：縦4）</label>
               <div class="btn-row">
-                <button id="btn-crop-15" type="button">1.4倍</button>
-                <button id="btn-crop-20" type="button" class="btn-active">1.6倍（標準）</button>
-                <button id="btn-crop-25" type="button">2.0倍</button>
-                <button id="btn-crop-30" type="button">2.5倍</button>
+                <button id="btn-crop-15" type="button">1.6倍</button>
+                <button id="btn-crop-20" type="button" class="btn-active">1.8倍（標準）</button>
+                <button id="btn-crop-25" type="button">2.2倍</button>
+                <button id="btn-crop-30" type="button">2.6倍</button>
               </div>
             </div>
 
@@ -1321,10 +1324,10 @@ export function mountStage2App(root: HTMLElement): void {
       btn.classList.toggle("btn-active", btn === activeBtn);
     }
   }
-  btnCrop15.addEventListener("click", () => setCropMultiplier(1.4, btnCrop15));
-  btnCrop20.addEventListener("click", () => setCropMultiplier(1.6, btnCrop20));
-  btnCrop25.addEventListener("click", () => setCropMultiplier(2.0, btnCrop25));
-  btnCrop30.addEventListener("click", () => setCropMultiplier(2.5, btnCrop30));
+  btnCrop15.addEventListener("click", () => setCropMultiplier(1.6, btnCrop15));
+  btnCrop20.addEventListener("click", () => setCropMultiplier(1.8, btnCrop20));
+  btnCrop25.addEventListener("click", () => setCropMultiplier(2.2, btnCrop25));
+  btnCrop30.addEventListener("click", () => setCropMultiplier(2.6, btnCrop30));
 
   function setModelVariant(
     variant: PoseModelVariant,
@@ -1644,8 +1647,11 @@ export function mountStage2App(root: HTMLElement): void {
     const timestamps = buildFrameTimestamps(startSec, endSec, fps);
     const rawFrames: PoseFrame[] = [];
     let currentCrop = expandInitialRect(initialBox, videoWidth, videoHeight);
+    let lastFullHeight = currentCrop.height;
+    let prevHipCenter: Point2D | null = null;
     let consecutiveMisses = 0;
     let detectedCount = 0;
+    let retryCount = 0;
     let cancelled = false;
 
     analyzeCanvas.width = videoWidth;
@@ -1671,14 +1677,38 @@ export function mountStage2App(root: HTMLElement): void {
         throw err;
       }
 
-      let outcome = await detector.detectInCrop(video, currentCrop);
+      // 最初のコマは prevHipCenter = null（枠中央と比較）で2回検出（4.3 (1)(6)）
+      const hipRefForFrame = i === 0 ? null : prevHipCenter;
+      let outcome = await detector.detectInCrop(video, currentCrop, hipRefForFrame);
 
-      // 4.3 (1) 最初のコマは2回検出する：1回目の体から3:4で切り抜き直し、2回目を採用
       if (i === 0 && outcome.landmarks) {
         const refined = computeBodyCropRect(outcome.landmarks, cropMultiplier);
         if (refined) {
           currentCrop = refined;
-          outcome = await detector.detectInCrop(video, currentCrop);
+          lastFullHeight = refined.height;
+          outcome = await detector.detectInCrop(video, currentCrop, null);
+        }
+      }
+
+      // 4.3 (5) 1点でも欠けたら、同じ中心で1.5倍の枠にして同じコマを1回だけ検出し直す
+      let adoptedCrop = currentCrop;
+      if (!outcome.hasAllRequiredJoints) {
+        retryCount++;
+        const retryCrop = expandCropAroundCenter(
+          currentCrop,
+          CONFIG.CROP_RETRY_EXPAND_SCALE
+        );
+        const retryOutcome = await detector.detectInCrop(
+          video,
+          retryCrop,
+          hipRefForFrame
+        );
+        if (
+          countDetectedJoints(retryOutcome.landmarks) >
+          countDetectedJoints(outcome.landmarks)
+        ) {
+          outcome = retryOutcome;
+          adoptedCrop = retryCrop;
         }
       }
 
@@ -1695,14 +1725,33 @@ export function mountStage2App(root: HTMLElement): void {
           break;
         }
         currentCrop = expandInitialRect(newBox, videoWidth, videoHeight);
+        lastFullHeight = currentCrop.height;
+        prevHipCenter = null;
         consecutiveMisses = 0;
-        // 4.3 (1) 手動で囲み直したときも同じ（1回目→切り抜き直して2回目を採用）
-        outcome = await detector.detectInCrop(video, currentCrop);
+        // 4.3 (1)(6) 囲み直し直後は枠中央と比較し、2回検出する
+        outcome = await detector.detectInCrop(video, currentCrop, null);
         if (outcome.landmarks) {
           const refined = computeBodyCropRect(outcome.landmarks, cropMultiplier);
           if (refined) {
             currentCrop = refined;
-            outcome = await detector.detectInCrop(video, currentCrop);
+            lastFullHeight = refined.height;
+            outcome = await detector.detectInCrop(video, currentCrop, null);
+          }
+        }
+        adoptedCrop = currentCrop;
+        if (!outcome.hasAllRequiredJoints) {
+          retryCount++;
+          const retryCrop = expandCropAroundCenter(
+            currentCrop,
+            CONFIG.CROP_RETRY_EXPAND_SCALE
+          );
+          const retryOutcome = await detector.detectInCrop(video, retryCrop, null);
+          if (
+            countDetectedJoints(retryOutcome.landmarks) >
+            countDetectedJoints(outcome.landmarks)
+          ) {
+            outcome = retryOutcome;
+            adoptedCrop = retryCrop;
           }
         }
       }
@@ -1711,24 +1760,30 @@ export function mountStage2App(root: HTMLElement): void {
         detectedCount++;
       }
 
+      // 採用した枠をそのコマの cropRect として保存（4.3 (5)）
       rawFrames.push({
         t,
         landmarks: outcome.landmarks,
-        cropRect: { ...currentCrop },
+        cropRect: { ...adoptedCrop },
         hasAllRequiredJoints: outcome.hasAllRequiredJoints,
         rejectReason: outcome.rejectReason,
       });
 
+      // 次のコマの切り抜き枠と lastFullHeight を更新（4.3 (4)）
+      const nextState = computeNextCropState({
+        prevCrop: adoptedCrop,
+        landmarks: outcome.landmarks,
+        prevHipCenter,
+        lastFullHeight,
+        multiplier: cropMultiplier,
+      });
+      currentCrop = nextState.crop;
+      lastFullHeight = nextState.lastFullHeight;
+
       if (outcome.landmarks) {
-        const nextCrop = computeNextCropRect(
-          currentCrop,
-          outcome.landmarks,
-          videoWidth,
-          videoHeight,
-          cropMultiplier
-        );
-        if (nextCrop) {
-          currentCrop = nextCrop;
+        const curHip = getHipCenter(outcome.landmarks);
+        if (curHip) {
+          prevHipCenter = curHip;
         }
       }
 
@@ -1836,6 +1891,7 @@ export function mountStage2App(root: HTMLElement): void {
       delegate: detector.delegate,
       modelVariant,
       cropMultiplier,
+      retryCount,
     };
 
     showScreen("result");
@@ -2059,7 +2115,7 @@ export function mountStage2App(root: HTMLElement): void {
     const hipDriftFrames = r.rawFrames.filter(
       (f) => f.landmarks === null && f.rejectReason === "hipDrift"
     ).length;
-    resDiagSummary.textContent = `内訳: 全8部位OK ${detectedFrames} ／ 一部欠け ${partialFrames} ／ 未検出 ${notDetectedFrames} ／ 別人判定 ${hipDriftFrames}`;
+    resDiagSummary.textContent = `内訳: 全8部位OK ${detectedFrames} ／ 一部欠け ${partialFrames} ／ 未検出 ${notDetectedFrames} ／ 別人判定 ${hipDriftFrames} ／ 検出し直し ${r.retryCount}コマ`;
 
     const jointLabels: [JointName, string][] = [
       ["leftShoulder", "左肩"],
