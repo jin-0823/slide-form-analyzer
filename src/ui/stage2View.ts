@@ -33,7 +33,6 @@ import type {
   Rect,
   RollRef,
   Side,
-  Sport,
   Stage2Result,
   Technique,
   Turn,
@@ -48,7 +47,6 @@ type ScreenMode = "setup" | "analyzing" | "reselect" | "result";
 const STORAGE_KEY_SETTINGS = "slide-form-analyzer:lastSettings:v1";
 
 interface SavedNonViewSettings {
-  sport: Sport;
   technique: Technique;
   capture: CaptureType;
   direction: Direction;
@@ -56,10 +54,10 @@ interface SavedNonViewSettings {
 
 /**
  * 向き（view）は前回の選択を引き継がず毎回選んでもらうため、view 以外のみ保存・復元する。
+ * 種目（sport）はスキー専用として内部で "ski" に固定する（データ型の sport 項目は残す）。
  */
 function loadLastNonViewSettings(): SavedNonViewSettings {
   const fallback: SavedNonViewSettings = {
-    sport: "ski",
     technique: "carving",
     capture: "follow",
     direction: "toRight",
@@ -69,13 +67,7 @@ function loadLastNonViewSettings(): SavedNonViewSettings {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<SavedNonViewSettings>;
     return {
-      sport: parsed.sport === "inline" ? "inline" : "ski",
-      technique:
-        parsed.technique === "rail" && parsed.sport === "inline"
-          ? "rail"
-          : parsed.technique === "other"
-            ? "other"
-            : "carving",
+      technique: parsed.technique === "other" ? "other" : "carving",
       capture: parsed.capture === "pan" ? "pan" : "follow",
       direction: parsed.direction === "toLeft" ? "toLeft" : "toRight",
     };
@@ -139,18 +131,9 @@ export function mountStage2App(root: HTMLElement): void {
             <h2>2. 撮影条件（4.1）と範囲</h2>
 
             <div class="field">
-              <label>種目</label>
+              <label>練習内容（スキー）</label>
               <div class="segmented">
-                <button id="btn-sport-ski" type="button">スキー</button>
-                <button id="btn-sport-inline" type="button">インライン</button>
-              </div>
-            </div>
-
-            <div class="field">
-              <label>練習内容</label>
-              <div class="segmented-3">
                 <button id="btn-tech-carving" type="button">カービング</button>
-                <button id="btn-tech-rail" type="button">レールターン</button>
                 <button id="btn-tech-other" type="button">その他</button>
               </div>
             </div>
@@ -466,10 +449,7 @@ export function mountStage2App(root: HTMLElement): void {
   const setupCanvas = root.querySelector<HTMLCanvasElement>("#setup-canvas")!;
   const btnClearBox = root.querySelector<HTMLButtonElement>("#btn-clear-box")!;
 
-  const btnSportSki = root.querySelector<HTMLButtonElement>("#btn-sport-ski")!;
-  const btnSportInline = root.querySelector<HTMLButtonElement>("#btn-sport-inline")!;
   const btnTechCarving = root.querySelector<HTMLButtonElement>("#btn-tech-carving")!;
-  const btnTechRail = root.querySelector<HTMLButtonElement>("#btn-tech-rail")!;
   const btnTechOther = root.querySelector<HTMLButtonElement>("#btn-tech-other")!;
   const btnCapPan = root.querySelector<HTMLButtonElement>("#btn-cap-pan")!;
   const btnCapFollow = root.querySelector<HTMLButtonElement>("#btn-cap-follow")!;
@@ -626,19 +606,10 @@ export function mountStage2App(root: HTMLElement): void {
 
   // 撮影条件 UI の同期
   function syncSettingsUI(): void {
-    btnSportSki.classList.toggle("btn-active", nonViewSettings.sport === "ski");
-    btnSportInline.classList.toggle("btn-active", nonViewSettings.sport === "inline");
-
-    // レールターンはインラインのみ（4.1）
-    btnTechRail.disabled = nonViewSettings.sport !== "inline";
-    if (nonViewSettings.sport !== "inline" && nonViewSettings.technique === "rail") {
-      nonViewSettings.technique = "carving";
-    }
     btnTechCarving.classList.toggle(
       "btn-active",
       nonViewSettings.technique === "carving"
     );
-    btnTechRail.classList.toggle("btn-active", nonViewSettings.technique === "rail");
     btnTechOther.classList.toggle("btn-active", nonViewSettings.technique === "other");
 
     btnCapPan.classList.toggle("btn-active", nonViewSettings.capture === "pan");
@@ -656,21 +627,8 @@ export function mountStage2App(root: HTMLElement): void {
     updateStartButton();
   }
 
-  btnSportSki.addEventListener("click", () => {
-    nonViewSettings.sport = "ski" as Sport;
-    syncSettingsUI();
-  });
-  btnSportInline.addEventListener("click", () => {
-    nonViewSettings.sport = "inline" as Sport;
-    syncSettingsUI();
-  });
   btnTechCarving.addEventListener("click", () => {
     nonViewSettings.technique = "carving" as Technique;
-    syncSettingsUI();
-  });
-  btnTechRail.addEventListener("click", () => {
-    if (nonViewSettings.sport !== "inline") return;
-    nonViewSettings.technique = "rail" as Technique;
     syncSettingsUI();
   });
   btnTechOther.addEventListener("click", () => {
@@ -1130,6 +1088,7 @@ export function mountStage2App(root: HTMLElement): void {
   btnStartAnalysis.addEventListener("click", async () => {
     if (!initialBox || videoDuration <= 0 || !selectedView) return;
     const activeSettings: CaptureSettings = {
+      sport: "ski",
       ...nonViewSettings,
       view: selectedView,
     };
@@ -1467,9 +1426,7 @@ export function mountStage2App(root: HTMLElement): void {
         : r.settings.view === "front"
           ? "正面"
           : "後ろ";
-    resMeta.textContent = `${r.videoName} ・ ${
-      r.settings.sport === "ski" ? "スキー" : "インライン"
-    } / ${
+    resMeta.textContent = `${r.videoName} ・ スキー / ${
       r.settings.capture === "pan" ? "振り撮り" : "追い撮り"
     } / ${viewLabel} ・ ${r.fps}fps ・ ${r.modelVariant}`;
 
