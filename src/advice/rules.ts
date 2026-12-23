@@ -1,5 +1,6 @@
 import { median } from "../analysis/smooth";
 import { CONFIG } from "../config";
+import { toLocalYmd } from "../utils/date";
 import type {
   Advice,
   CaptureType,
@@ -169,14 +170,14 @@ export function mergeSameDaySideSummary(
   pastSessions: Session[],
   excludeSessionId?: string
 ): MetricSummary {
-  const dayPrefix = currentDateIso.slice(0, 10);
+  const dayPrefix = toLocalYmd(currentDateIso);
   const sameDay = pastSessions.filter(
     (s) =>
       s.id !== excludeSessionId &&
       s.view === "side" &&
       s.sport === currentSport &&
       s.technique === currentTechnique &&
-      s.createdAt.slice(0, 10) === dayPrefix &&
+      toLocalYmd(s.createdAt) === dayPrefix &&
       s.detectionRate >= CONFIG.MIN_DETECTION_RATE - 1e-9
   );
 

@@ -77,6 +77,7 @@ import type {
   ViewType,
 } from "../types";
 import { buildFrameTimestamps, seekVideo } from "../video/frames";
+import { toLocalYmd } from "../utils/date";
 import { drawMetricsChart } from "./chart";
 import { checkOfflineReadiness } from "./offlineStatus";
 import {
@@ -1310,7 +1311,7 @@ export function mountStage2App(root: HTMLElement): void {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `slide-form-sessions-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `slide-form-sessions-${toLocalYmd(new Date())}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       jsonIoStatus.textContent = `${all.length}件の記録をJSONで書き出しました。`;
@@ -3479,23 +3480,15 @@ export function mountStage2App(root: HTMLElement): void {
     void copyTextWithFallback(text, singleCopyStatus, singleCopyFallback);
   });
 
-  // 6.7 今日のまとめを相談（コピー）
+  // 6.7 今日のまとめを相談（コピー・端末の現地日付で判定）
   btnCopyDailyAi.addEventListener("click", async () => {
     try {
       cachedSessions = await getAllSessions();
     } catch {
       cachedSessions = [];
     }
-    const now = new Date();
-    const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
-      2,
-      "0"
-    )}-${String(now.getDate()).padStart(2, "0")}`;
-    const todayUtc = now.toISOString().slice(0, 10);
-    let res = buildDailySummaryConsultationText(cachedSessions, todayLocal);
-    if (res.count === 0 && todayUtc !== todayLocal) {
-      res = buildDailySummaryConsultationText(cachedSessions, todayUtc);
-    }
+    const todayLocal = toLocalYmd(new Date());
+    const res = buildDailySummaryConsultationText(cachedSessions, todayLocal);
     if (res.count === 0) {
       dailyCopyStatus.textContent = "今日の記録がまだありません。";
       dailyCopyStatus.classList.remove("hidden");

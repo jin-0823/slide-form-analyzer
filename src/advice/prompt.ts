@@ -1,5 +1,6 @@
 import { CONFIG } from "../config";
 import type { MetricId, MetricSummary, Session } from "../types";
+import { toLocalDateTimeString, toLocalYmd } from "../utils/date";
 import type { BaselineSummary } from "./rules";
 
 function roundMetricValue(metric: MetricId, v: number | null): number | null {
@@ -59,7 +60,7 @@ function compactSessionPayload(
   baseline?: BaselineSummary | null
 ) {
   return {
-    createdAt: s.createdAt,
+    createdAt: toLocalDateTimeString(s.createdAt),
     sport: s.sport,
     technique: s.technique,
     capture: s.capture,
@@ -116,7 +117,7 @@ export function buildDailySummaryConsultationText(
   datePrefixYmd: string
 ): { text: string; count: number } {
   const sameDay = sessions
-    .filter((s) => s.createdAt.slice(0, 10) === datePrefixYmd)
+    .filter((s) => toLocalYmd(s.createdAt) === datePrefixYmd)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 20);
 
