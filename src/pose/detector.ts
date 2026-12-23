@@ -14,7 +14,7 @@ import {
   isHipDriftExceeded,
   mapCropNormalizedToVideoPixel,
 } from "./crop";
-import { VitPoseDetector } from "./vitpose";
+import { VitPoseDetector, type VitPoseDtype } from "./vitpose";
 
 export interface DetectionOutcome {
   landmarks: BodyLandmarks | null;
@@ -76,10 +76,17 @@ export class PoseDetector {
    */
   async init(
     variant: PoseModelVariant = "full",
-    onProgress?: (text: string) => void
+    onProgress?: (text: string) => void,
+    vitposeDtype: VitPoseDtype = "fp32"
   ): Promise<void> {
     if (this.loadedVariant === variant) {
-      if (variant === "vitpose" && this.vitpose) return;
+      if (
+        variant === "vitpose" &&
+        this.vitpose &&
+        this.vitpose.dtypeLabel === vitposeDtype
+      ) {
+        return;
+      }
       if (variant !== "vitpose" && this.landmarker) return;
     }
 
@@ -87,7 +94,7 @@ export class PoseDetector {
       if (!this.vitpose) {
         this.vitpose = new VitPoseDetector();
       }
-      await this.vitpose.init(onProgress);
+      await this.vitpose.init(onProgress, vitposeDtype);
       this.delegateUsed = this.vitpose.backendLabel;
       this.loadedVariant = "vitpose";
       return;

@@ -1,13 +1,16 @@
 import { fixBriefLeftRightFlips } from "../analysis/flipFix";
 import {
+  computeMeanPositionDiffVsRef,
   pickEvenlySpacedIndices,
   summarizeModelVerification,
   transformLandmarksToCropCanvas,
   type FrameReviewLabel,
   type ModelSampleResult,
 } from "../analysis/verify";
+import { CONFIG } from "../config";
 import { drawPaddedCropToCanvas } from "../pose/crop";
 import type { PoseDetector } from "../pose/detector";
+import type { VitPoseDtype } from "../pose/vitpose";
 import type { FpsOption, JointName, PoseFrame, PoseModelVariant } from "../types";
 import { seekVideo } from "../video/frames";
 import { drawSkeletonOverlay, type DotSizePreset } from "./skeleton";
@@ -444,4 +447,222 @@ export async function runSkeletonVerificationView(
   });
 
   renderSummaryTable();
+}
+
+/**
+ * 2章 スマホ用の軽いモデル比較表（ViTPose fp32 vs fp16 vs q4f16・同じ20コマ）。
+ * fp32 との点の位置の差（胴の長さで割った値）が平均 3% 以内【仮】で一番軽いモデルを判定する。
+ */
+export async function runMobileDtypeComparisonView(
+  container: HTMLElement,
+  params: {
+    video: HTMLVideoElement;
+    rawFrames: PoseFrame[];
+    detector: PoseDetector;
+    onBack: () => void;
+  }
+): Promise<void> {
+  const { video, rawFrames, detector, onBack } = params;
+  const indices = pickEvenlySpacedIndices(rawFrames.length, 20);
+  const selectedFrames = indices.map((idx) => rawFrames[idx]);
+  const dtypes: VitPoseDtype[] = ["fp32", "fp16", "q4f16"];
+
+  container.innerHTML = `
+    <div class="card">
+      <div class="verify-header">
+        <h2>スマホ用軽量モデルの比較（ViTPose・${selectedFrames.length}コマ）</h2>
+        <button id="btn-mobile-back" type="button">結果画面に戻る</button>
+      </div>
+      <p id="mobile-status" class="info-text">fp32 / fp16 / q4f16 を同じ ${selectedFrames.length} コマで比較しています…</p>
+      <div class="progress-track">
+        <div id="mobile-progress-fill" class="progress-fill"></div>
+      </div>
+      <div class="btn-row" style="margin-top: 8px;">
+        <button id="btn-mobile-cancel" type="button" class="btn-danger">比較を中止する</button>
+      </div>
+    </div>
+    <div id="mobile-table-card" class="card hidden">
+      <h2>軽量モデル比較表（基準：fp32との位置の差が平均${Math.round(
+        CONFIG.MOBILE_DTYPE_MAX_DIFF_RATIO * 100
+      )}%以内【仮】）</h2>
+      <p id="mobile-recommend" class="info-text"></p>
+      <div id="mobile-table-wrap"></div>
+    </div>
+  `;
+
+  const btnBack = container.querySelector<HTMLButtonElement>("#btn-mobile-back")!;
+  const btnCancel = container.querySelector<HTMLButtonElement>("#btn-mobile-cancel")!;
+  const statusEl = container.querySelector<HTMLElement>("#mobile-status")!;
+  const progressFill = container.querySelector<HTMLElement>("#mobile-progress-fill")!;
+  const tableCard = container.querySelector<HTMLElement>("#mobile-table-card")!;
+  const recommendEl = container.querySelector<HTMLElement>("#mobile-recommend")!;
+  const tableWrap = container.querySelector<HTMLElement>("#mobile-table-wrap")!;
+
+  const abortController = new AbortController();
+  const signal = abortController.signal;
+  btnBack.addEventListener("click", () => {
+    abortController.abort();
+    onBack();
+  });
+  btnCancel.addEventListener("click", () => {
+    abortController.abort();
+  });
+
+  if (selectedFrames.length === 0) {
+    statusEl.textContent = "比較できるコマがありません。";
+    btnCancel.classList.add("hidden");
+    return;
+  }
+
+  interface DtypeResult {
+    dtype: VitPoseDtype;
+    backend: string;
+    elapsedMs: number;
+    samples: ModelSampleResult[];
+    error?: string;
+  }
+
+  const results: DtypeResult[] = [];
+  const totalSteps = dtypes.length * selectedFrames.length;
+  let stepDone = 0;
+
+  for (const dtype of dtypes) {
+    if (signal.aborted) return;
+    statusEl.textContent = `ViTPose (${dtype}) を読み込んでいます…`;
+    try {
+      await detector.init("vitpose", (msg) => {
+        statusEl.textContent = msg;
+      }, dtype);
+    } catch (err) {
+      results.push({
+        dtype,
+        backend: "-",
+        elapsedMs: 0,
+        samples: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+      stepDone += selectedFrames.length;
+      continue;
+    }
+
+    const samples: ModelSampleResult[] = [];
+    const startMs = performance.now();
+    for (let i = 0; i < selectedFrames.length; i++) {
+      if (signal.aborted) return;
+      const frame = selectedFrames[i];
+      await seekVideo(video, frame.t, signal);
+      const outcome = await detector.detectInCrop(video, frame.cropRect);
+      samples.push({
+        t: frame.t,
+        cropRect: frame.cropRect,
+        landmarks: outcome.landmarks,
+        hasAllRequiredJoints: outcome.hasAllRequiredJoints,
+        rawScores: outcome.rawScores,
+      });
+      stepDone++;
+      progressFill.style.width = `${Math.round((stepDone / totalSteps) * 100)}%`;
+      statusEl.textContent = `ViTPose (${dtype}) 実行中… (${i + 1}/${selectedFrames.length})`;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    results.push({
+      dtype,
+      backend: detector.delegate,
+      elapsedMs: performance.now() - startMs,
+      samples,
+    });
+  }
+
+  btnCancel.classList.add("hidden");
+  progressFill.style.width = "100%";
+  statusEl.textContent = "比較が完了しました。";
+  tableCard.classList.remove("hidden");
+
+  const refRun = results.find((r) => r.dtype === "fp32" && !r.error);
+
+  // 最も軽い合格モデルを選定（q4f16 → fp16 → fp32 の順で軽い）
+  const lightestOrder: VitPoseDtype[] = ["q4f16", "fp16", "fp32"];
+  let recommended: VitPoseDtype | null = null;
+  if (refRun) {
+    for (const dt of lightestOrder) {
+      const run = results.find((r) => r.dtype === dt && !r.error);
+      if (!run) continue;
+      if (dt === "fp32") {
+        recommended = "fp32";
+        break;
+      }
+      const diff = computeMeanPositionDiffVsRef(refRun.samples, run.samples);
+      if (diff.withinThreshold) {
+        recommended = dt;
+        break;
+      }
+    }
+  }
+
+  recommendEl.textContent = recommended
+    ? `スマホ向け最軽量候補：${recommended}（fp32 との平均位置差 3% 以内）`
+    : "fp32 の基準データが取得できなかったため、自動判定できませんでした。";
+
+  const rowsHtml = results
+    .map((run) => {
+      if (run.error) {
+        return `
+          <tr>
+            <td><strong>${run.dtype}</strong></td>
+            <td colspan="5">読み込み不可（${run.error}）</td>
+          </tr>
+        `;
+      }
+      const sum = summarizeModelVerification(run.samples, [], {
+        modelName: `ViTPose (${run.dtype})`,
+        dtype: run.dtype,
+        backend: run.backend,
+        elapsedMs: run.elapsedMs,
+      });
+      const diffInfo =
+        run.dtype === "fp32" || !refRun
+          ? { text: "基準 (0.0%)", ok: true }
+          : (() => {
+              const d = computeMeanPositionDiffVsRef(refRun.samples, run.samples);
+              if (d.meanDiffRatio === null) {
+                return { text: "測定不可", ok: false };
+              }
+              return {
+                text: `${(d.meanDiffRatio * 100).toFixed(2)}%${
+                  d.withinThreshold ? "（3%以内）" : "（3%超）"
+                }`,
+                ok: d.withinThreshold,
+              };
+            })();
+      const badge =
+        recommended === run.dtype
+          ? ` <span class="verify-pill" style="background:#dcfce7;color:#166534;">★推奨</span>`
+          : "";
+
+      return `
+        <tr>
+          <td><strong>${run.dtype}</strong>${badge}</td>
+          <td class="num">${diffInfo.text}</td>
+          <td class="num">${(sum.detectionRate * 100).toFixed(1)}%</td>
+          <td class="num">${(sum.elapsedMs / 1000).toFixed(2)}秒（${Math.round(sum.msPerFrame)}ms/コマ）</td>
+          <td class="num">${sum.backend}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tableWrap.innerHTML = `
+    <table class="metrics-table">
+      <thead>
+        <tr>
+          <th>dtype</th>
+          <th>fp32との位置差（胴長比）</th>
+          <th>検出率</th>
+          <th>処理時間</th>
+          <th>実行環境</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+  `;
 }

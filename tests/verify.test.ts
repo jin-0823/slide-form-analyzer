@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeMeanPositionDiffVsRef,
   pickEvenlySpacedIndices,
   summarizeModelVerification,
   transformLandmarksToCropCanvas,
@@ -96,5 +97,47 @@ describe("骨格の正しさ確認（20コマ抽出・座標変換・集計）",
     expect(summary.jointScoreMeans.leftAnkle).toBeCloseTo(0.5, 5);
     // null のコマは母数に含めず 0.5 の平均になる
     expect(summary.jointScoreMeans.rightAnkle).toBeCloseTo(0.5, 5);
+  });
+
+  it("2章 スマホ用軽量モデル比較：fp32との点の位置の差（胴の長さ比）が3%以内かを判定する", () => {
+    const crop: Rect = { x: 0, y: 0, width: 400, height: 400 };
+    const mkLm = (shiftX: number): BodyLandmarks => ({
+      leftShoulder: { x: 180 + shiftX, y: 100, visibility: 0.9 },
+      rightShoulder: { x: 220 + shiftX, y: 100, visibility: 0.9 },
+      leftHip: { x: 185 + shiftX, y: 200, visibility: 0.9 },
+      rightHip: { x: 215 + shiftX, y: 200, visibility: 0.9 },
+      leftKnee: { x: 185 + shiftX, y: 280, visibility: 0.9 },
+      rightKnee: { x: 215 + shiftX, y: 280, visibility: 0.9 },
+      leftAnkle: { x: 185 + shiftX, y: 360, visibility: 0.9 },
+      rightAnkle: { x: 215 + shiftX, y: 360, visibility: 0.9 },
+    });
+    const emptyScores = {
+      leftShoulder: 0.9,
+      rightShoulder: 0.9,
+      leftHip: 0.9,
+      rightHip: 0.9,
+      leftKnee: 0.9,
+      rightKnee: 0.9,
+      leftAnkle: 0.9,
+      rightAnkle: 0.9,
+    };
+    const ref: ModelSampleResult[] = [
+      { t: 0, cropRect: crop, landmarks: mkLm(0), hasAllRequiredJoints: true, rawScores: emptyScores },
+    ];
+    // 胴の長さ = 100px。2pxずれ → 2% <= 3%（合格）
+    const okTgt: ModelSampleResult[] = [
+      { t: 0, cropRect: crop, landmarks: mkLm(2), hasAllRequiredJoints: true, rawScores: emptyScores },
+    ];
+    const okRes = computeMeanPositionDiffVsRef(ref, okTgt);
+    expect(okRes.meanDiffRatio).toBeCloseTo(0.02, 4);
+    expect(okRes.withinThreshold).toBe(true);
+
+    // 5pxずれ → 5% > 3%（不合格）
+    const badTgt: ModelSampleResult[] = [
+      { t: 0, cropRect: crop, landmarks: mkLm(5), hasAllRequiredJoints: true, rawScores: emptyScores },
+    ];
+    const badRes = computeMeanPositionDiffVsRef(ref, badTgt);
+    expect(badRes.meanDiffRatio).toBeCloseTo(0.05, 4);
+    expect(badRes.withinThreshold).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import { CONFIG } from "../config";
 import type { BodyLandmarks, JointName, Rect } from "../types";
 
 export type FrameReviewLabel = "ok" | "shifted" | "swapped";
@@ -144,5 +145,68 @@ export function summarizeModelVerification(
     elapsedMs: meta.elapsedMs,
     msPerFrame,
     jointScoreMeans,
+  };
+}
+
+/**
+ * 2章 スマホ用軽量モデル比較：
+ * fp32 を基準とし、対象モデル（fp16 / q4f16）の8点の位置の差を
+ * 各コマの胴の長さで割った値の平均を求める。平均3%以内【仮】なら合格。
+ */
+export function computeMeanPositionDiffVsRef(
+  refSamples: ModelSampleResult[],
+  targetSamples: ModelSampleResult[]
+): {
+  meanDiffRatio: number | null;
+  comparedJoints: number;
+  withinThreshold: boolean;
+} {
+  const n = Math.min(refSamples.length, targetSamples.length);
+  let sumRatio = 0;
+  let comparedJoints = 0;
+
+  for (let i = 0; i < n; i++) {
+    const refLm = refSamples[i].landmarks;
+    const tgtLm = targetSamples[i].landmarks;
+    if (
+      !refLm ||
+      !tgtLm ||
+      !refLm.leftShoulder ||
+      !refLm.rightShoulder ||
+      !refLm.leftHip ||
+      !refLm.rightHip
+    ) {
+      continue;
+    }
+    const shX = (refLm.leftShoulder.x + refLm.rightShoulder.x) / 2;
+    const shY = (refLm.leftShoulder.y + refLm.rightShoulder.y) / 2;
+    const hipX = (refLm.leftHip.x + refLm.rightHip.x) / 2;
+    const hipY = (refLm.leftHip.y + refLm.rightHip.y) / 2;
+    const torso = Math.hypot(shX - hipX, shY - hipY);
+    if (torso <= 1e-6) continue;
+
+    for (const joint of ALL_JOINT_NAMES) {
+      const rp = refLm[joint];
+      const tp = tgtLm[joint];
+      if (!rp || !tp) continue;
+      sumRatio += Math.hypot(tp.x - rp.x, tp.y - rp.y) / torso;
+      comparedJoints++;
+    }
+  }
+
+  if (comparedJoints === 0) {
+    return {
+      meanDiffRatio: null,
+      comparedJoints: 0,
+      withinThreshold: false,
+    };
+  }
+
+  const meanDiffRatio = sumRatio / comparedJoints;
+  return {
+    meanDiffRatio,
+    comparedJoints,
+    withinThreshold:
+      meanDiffRatio <= CONFIG.MOBILE_DTYPE_MAX_DIFF_RATIO + 1e-9,
   };
 }

@@ -73,7 +73,10 @@ import {
   mapRectToView,
   type DotSizePreset,
 } from "./skeleton";
-import { runSkeletonVerificationView } from "./verifyView";
+import {
+  runMobileDtypeComparisonView,
+  runSkeletonVerificationView,
+} from "./verifyView";
 
 type ScreenMode = "list" | "setup" | "analyzing" | "reselect" | "result" | "verify";
 
@@ -587,6 +590,9 @@ export function mountStage2App(root: HTMLElement): void {
                 <button id="btn-open-verify" type="button" class="btn-primary btn-full">
                   骨格の正しさを確認（20コマ・MediaPipe Full vs ViTPose）
                 </button>
+                <button id="btn-open-mobile-compare" type="button" class="btn-full">
+                  スマホ用軽量モデル比較（ViTPose fp32 / fp16 / q4f16）
+                </button>
               </div>
 
               <div class="btn-row" style="margin-top: 8px;">
@@ -761,6 +767,7 @@ export function mountStage2App(root: HTMLElement): void {
   const resDiagSummary = root.querySelector<HTMLElement>("#res-diag-summary")!;
   const resDiagJoints = root.querySelector<HTMLElement>("#res-diag-joints")!;
   const btnOpenVerify = root.querySelector<HTMLButtonElement>("#btn-open-verify")!;
+  const btnOpenMobileCompare = root.querySelector<HTMLButtonElement>("#btn-open-mobile-compare")!;
   const btnRetrySame = root.querySelector<HTMLButtonElement>("#btn-retry-same")!;
   const btnNewVideo = root.querySelector<HTMLButtonElement>("#btn-new-video")!;
 
@@ -2840,6 +2847,20 @@ export function mountStage2App(root: HTMLElement): void {
       fps: currentResult.fps,
       detector,
       dotSize,
+      onBack: () => {
+        showScreen("result");
+        void renderResultFrame(currentFrameIndex);
+      },
+    });
+  });
+
+  btnOpenMobileCompare.addEventListener("click", () => {
+    if (!currentResult) return;
+    showScreen("verify");
+    void runMobileDtypeComparisonView(screenVerify, {
+      video,
+      rawFrames: currentResult.rawFrames,
+      detector,
       onBack: () => {
         showScreen("result");
         void renderResultFrame(currentFrameIndex);

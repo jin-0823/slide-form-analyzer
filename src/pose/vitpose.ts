@@ -30,6 +30,7 @@ const COCO_JOINT_ENTRIES = Object.entries(COCO_LANDMARK_INDEX) as [
 ][];
 
 export const VITPOSE_MODEL_ID = "onnx-community/vitpose-base-simple";
+export type VitPoseDtype = "fp32" | "fp16" | "q4f16";
 
 export interface HeatmapDecodedKeypoint {
   x: number;
@@ -102,18 +103,23 @@ export class VitPoseDetector {
   private model: PreTrainedModel | null = null;
   private processor: ImageProcessor | null = null;
   private deviceUsed: "WebGPU" | "WASM" = "WASM";
-  private dtypeUsed = "fp32";
+  private dtypeUsed: VitPoseDtype = "fp32";
 
   get backendLabel(): "WebGPU" | "WASM" {
     return this.deviceUsed;
   }
 
-  get dtypeLabel(): string {
+  get dtypeLabel(): VitPoseDtype {
     return this.dtypeUsed;
   }
 
-  async init(onProgress?: (text: string) => void): Promise<void> {
-    if (this.model && this.processor) return;
+  async init(
+    onProgress?: (text: string) => void,
+    dtype: VitPoseDtype = "fp32"
+  ): Promise<void> {
+    if (this.model && this.processor && this.dtypeUsed === dtype) return;
+
+    this.model = null;
 
     const progressCallback = (info: {
       status?: string;
@@ -123,17 +129,19 @@ export class VitPoseDetector {
       if (!onProgress) return;
       if (info.status === "progress" && typeof info.progress === "number") {
         onProgress(
-          `Hugging Face から ViTPose を読み込み中… ${Math.round(
+          `Hugging Face から ViTPose (${dtype}) を読み込み中… ${Math.round(
             info.progress
           )}%`
         );
       } else if (info.status === "initiate" && info.file) {
-        onProgress(`Hugging Face から ${info.file} を取得しています…`);
+        onProgress(`Hugging Face から ${info.file} (${dtype}) を取得しています…`);
       }
     };
 
-    onProgress?.("Hugging Face から ViTPose の設定を読み込んでいます…");
-    this.processor = await AutoImageProcessor.from_pretrained(VITPOSE_MODEL_ID);
+    if (!this.processor) {
+      onProgress?.("Hugging Face から ViTPose の設定を読み込んでいます…");
+      this.processor = await AutoImageProcessor.from_pretrained(VITPOSE_MODEL_ID);
+    }
 
     // WebGPU が使える PC では WebGPU を優先し、非対応環境は WASM にフォールバック
     const hasWebGpu = typeof navigator !== "undefined" && "gpu" in navigator;
@@ -141,9 +149,11 @@ export class VitPoseDetector {
       try {
         this.model = await AutoModel.from_pretrained(VITPOSE_MODEL_ID, {
           device: "webgpu",
+          dtype,
           progress_callback: progressCallback,
         });
         this.deviceUsed = "WebGPU";
+        this.dtypeUsed = dtype;
         return;
       } catch {
         // WebGPU 初期化に失敗した場合は WASM へフォールバック
@@ -152,9 +162,11 @@ export class VitPoseDetector {
 
     this.model = await AutoModel.from_pretrained(VITPOSE_MODEL_ID, {
       device: "wasm",
+      dtype,
       progress_callback: progressCallback,
     });
     this.deviceUsed = "WASM";
+    this.dtypeUsed = dtype;
   }
 
   async detectCanvas(
