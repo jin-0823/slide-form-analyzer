@@ -148,11 +148,20 @@ function swapGroupInLandmarks(lm: BodyLandmarks, group: FlipGroup): void {
   }
 }
 
+function pairCost(p: PairNorm, q: PairNorm): number {
+  return (
+    dist(p.aLeft, q.aLeft) +
+    dist(p.aRight, q.aRight) +
+    dist(p.bLeft, q.bLeft) +
+    dist(p.bRight, q.bRight)
+  );
+}
+
 /**
- * 1つの組（肩・腰 または 膝・足首）について一時的な左右反転区間を検出する。
- * - 前のコマ（補正後）と比べ、入れ替えた移動量 < そのままの移動量 × 0.7【仮】なら反転とする
- * - 0.2秒以内に元へ戻った区間だけ自動修正対象とする【仮】
- * - 0.2秒超の区間、および先頭・末尾の区間は自動修正せず疑い区間として返す
+ * 1つの組（肩・腰 または 膝・足首）について左右反転区間を検出する（SPEC.md 付録A 参考実装）。
+ * - 「今は反転中か」の状態を持ち続け、切り替えた移動量が保った場合の0.7倍未満のときだけ切り替える【仮】
+ * - 動画の最初の0.5秒以内に切り替わり、その後1秒以上安定していれば最初の部分を直す【仮】
+ * - 0.2秒以内に元へ戻った反転だけ自動で直し、長い反転と最後まで戻らない反転は疑い区間として返す【仮】
  */
 function analyzeGroupFlips(
   frames: PoseFrame[],
@@ -163,118 +172,70 @@ function analyzeGroupFlips(
   suspect: SuspectFlipInterval[];
   indicesToSwap: Set<number>;
 } {
-  const n = frames.length;
-  const maxFixFrames = Math.floor(CONFIG.FLIP_FIX_MAX_SEC * fps + 1e-9);
-  const costRatio = CONFIG.FLIP_FIX_COST_RATIO;
-
-  // 各コマの正規化座標を抽出（null コマは判定対象外）
-  const norms: (PairNorm | null)[] = frames.map((f) =>
-    extractNormalizedGroup(f.landmarks, group)
-  );
-
-  // 最初と最後の有効コマを把握（先頭・末尾の境界判定に使う）
-  let firstValidIdx = -1;
-  let lastValidIdx = -1;
-  for (let i = 0; i < n; i++) {
-    if (norms[i] !== null) {
-      if (firstValidIdx === -1) firstValidIdx = i;
-      lastValidIdx = i;
-    }
-  }
-
   const fixed: FixedFlipInterval[] = [];
   const suspect: SuspectFlipInterval[] = [];
   const indicesToSwap = new Set<number>();
+  const norms = frames.map((f) => extractNormalizedGroup(f.landmarks, group));
 
-  if (firstValidIdx === -1 || firstValidIdx === lastValidIdx) {
-    return { fixed, suspect, indicesToSwap };
-  }
-
-  let prevCorrected: PairNorm = norms[firstValidIdx]!;
-  let inFlip = false;
-  let flipStartIdx = -1;
-  let flipEndIdx = -1;
-  let flipValidIndices: number[] = [];
-
-  const finalizeSegment = (reachedEnd: boolean) => {
-    if (!inFlip || flipStartIdx < 0 || flipEndIdx < 0) return;
-    const frameCount = flipEndIdx - flipStartIdx + 1;
-    const isBoundary =
-      reachedEnd || flipStartIdx <= firstValidIdx || flipEndIdx >= lastValidIdx;
-
-    if (!isBoundary && frameCount <= maxFixFrames) {
-      fixed.push({
-        group,
-        startIdx: flipStartIdx,
-        endIdx: flipEndIdx,
-        startSec: frames[flipStartIdx].t,
-        endSec: frames[flipEndIdx].t,
-        frameCount,
-      });
-      for (const idx of flipValidIndices) {
-        indicesToSwap.add(idx);
+  // 1. 有効なコマだけをたどり、今の左右の状態を保つか、切り替えるかを決める。
+  //    足が重なって判断できないコマでは、直前の状態を保つ。
+  type Run = { flipped: boolean; idx: number[] };
+  const runs: Run[] = [];
+  let prev: PairNorm | null = null;
+  let flipped = false;
+  norms.forEach((cur, i) => {
+    if (!cur) return;
+    if (prev) {
+      const keep = pairCost(flipped ? swapPairNorm(cur) : cur, prev);
+      const toggle = pairCost(flipped ? cur : swapPairNorm(cur), prev);
+      if (keep > 1e-6 && toggle < keep * CONFIG.FLIP_FIX_COST_RATIO) {
+        flipped = !flipped;
       }
-    } else {
-      suspect.push({
-        group,
-        startIdx: flipStartIdx,
-        endIdx: flipEndIdx,
-        startSec: frames[flipStartIdx].t,
-        endSec: frames[flipEndIdx].t,
-        frameCount,
-        reason: isBoundary ? "atBoundary" : "tooLong",
-      });
     }
+    prev = flipped ? swapPairNorm(cur) : cur;
+    const last = runs[runs.length - 1];
+    if (last && last.flipped === flipped) last.idx.push(i);
+    else runs.push({ flipped, idx: [i] });
+  });
 
-    inFlip = false;
-    flipStartIdx = -1;
-    flipEndIdx = -1;
-    flipValidIndices = [];
+  const len = (r: Run) => r.idx[r.idx.length - 1] - r.idx[0] + 1;
+  const push = (r: Run, reason: "fix" | "tooLong" | "atBoundary") => {
+    const startIdx = r.idx[0];
+    const endIdx = r.idx[r.idx.length - 1];
+    const base = {
+      group,
+      startIdx,
+      endIdx,
+      startSec: frames[startIdx].t,
+      endSec: frames[endIdx].t,
+      frameCount: len(r),
+    };
+    if (reason === "fix") {
+      fixed.push(base);
+      r.idx.forEach((i) => indicesToSwap.add(i));
+    } else {
+      suspect.push({ ...base, reason });
+    }
   };
 
-  for (let i = firstValidIdx + 1; i <= lastValidIdx; i++) {
-    const cur = norms[i];
-    if (!cur) {
-      // 点が null のコマでは判定しない
-      continue;
-    }
-
-    const stayCost =
-      dist(cur.aLeft, prevCorrected.aLeft) +
-      dist(cur.aRight, prevCorrected.aRight) +
-      dist(cur.bLeft, prevCorrected.bLeft) +
-      dist(cur.bRight, prevCorrected.bRight);
-
-    const swapCost =
-      dist(cur.aRight, prevCorrected.aLeft) +
-      dist(cur.aLeft, prevCorrected.aRight) +
-      dist(cur.bRight, prevCorrected.bLeft) +
-      dist(cur.bLeft, prevCorrected.bRight);
-
-    const isFlipped = stayCost > 1e-6 && swapCost < stayCost * costRatio;
-
-    if (isFlipped) {
-      if (!inFlip) {
-        inFlip = true;
-        flipStartIdx = i;
-        flipValidIndices = [];
-      }
-      flipEndIdx = i;
-      flipValidIndices.push(i);
-      // 前のコマ（補正後）として反転を直した座標を保持する
-      prevCorrected = swapPairNorm(cur);
-    } else {
-      if (inFlip) {
-        finalizeSegment(false);
-      }
-      prevCorrected = cur;
-    }
+  // 2. 動画の最初だけ左右が逆なら、最初の部分を直し、後ろを正しい向きとする。
+  if (
+    runs.length >= 2 &&
+    len(runs[0]) <= Math.floor(CONFIG.FLIP_FIX_HEAD_MAX_SEC * fps + 1e-9) &&
+    len(runs[1]) >= Math.ceil(CONFIG.FLIP_FIX_HEAD_STABLE_SEC * fps - 1e-9)
+  ) {
+    push(runs[0], "fix");
+    runs.shift();
+    runs.forEach((r) => (r.flipped = !r.flipped));
   }
 
-  if (inFlip) {
-    finalizeSegment(true);
-  }
-
+  // 3. 短い反転だけ直す。長い反転と、最後まで戻らない反転は知らせるだけにする。
+  const maxFix = Math.floor(CONFIG.FLIP_FIX_MAX_SEC * fps + 1e-9);
+  runs.forEach((r, k) => {
+    if (!r.flipped) return;
+    if (k === runs.length - 1) push(r, "atBoundary");
+    else push(r, len(r) <= maxFix ? "fix" : "tooLong");
+  });
   return { fixed, suspect, indicesToSwap };
 }
 
