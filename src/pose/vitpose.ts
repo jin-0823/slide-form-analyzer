@@ -1,6 +1,7 @@
 import {
   AutoImageProcessor,
   AutoModel,
+  env,
   RawImage,
   type ImageProcessor,
   type PreTrainedModel,
@@ -125,6 +126,8 @@ export class VitPoseDetector {
   ): Promise<void> {
     if (this.model && this.processor && this.dtypeUsed === dtype) return;
 
+    // 圏外利用のためブラウザの Cache Storage への保存を有効化
+    env.useBrowserCache = true;
     this.model = null;
 
     const progressCallback = (info: {

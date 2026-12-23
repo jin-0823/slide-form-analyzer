@@ -25,6 +25,7 @@ html,
 body {
   margin: 0;
   padding: 0;
+  overflow-x: hidden;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN",
@@ -36,11 +37,12 @@ body {
 .app-header {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 12px 16px;
+  padding: 10px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .app-header h1 {
@@ -699,6 +701,65 @@ select.focus-select {
   color: var(--text);
   background: var(--surface);
 }
+
+/* 360px幅での横はみ出し防止と圏外ステータス表示 */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.offline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  margin-bottom: 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.offline-bar-ok {
+  background: var(--ok-bg);
+  border-color: #10b981;
+  color: var(--ok-text);
+}
+
+.offline-bar-pending {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: #92400e;
+}
+
+.offline-bar button {
+  min-height: 40px;
+  padding: 6px 12px;
+  font-size: 0.84rem;
+}
+
+@media (max-width: 420px) {
+  .container {
+    padding: 8px;
+  }
+  .card {
+    padding: 12px;
+  }
+  .advice-hero {
+    padding: 12px;
+  }
+  .advice-headline {
+    font-size: 1.18rem;
+  }
+  .metrics-table {
+    font-size: 0.84rem;
+  }
+}
+
 
 
 
