@@ -1,5 +1,10 @@
 import { computeAllFrameMetrics, tiltDeg } from "../analysis/metrics";
 import {
+  buildVarianceRows,
+  evaluateSmallSubjectRatio,
+  evaluateViewMismatch,
+} from "../analysis/quality";
+import {
   cleanAndSmoothPoseFrames,
   swapLeftRightInRange,
 } from "../analysis/smooth";
@@ -20,6 +25,8 @@ import type {
   Direction,
   FpsOption,
   JointName,
+  MetricId,
+  MetricSummary,
   Point2D,
   PoseFrame,
   PoseModelVariant,
@@ -40,18 +47,27 @@ type ScreenMode = "setup" | "analyzing" | "reselect" | "result";
 
 const STORAGE_KEY_SETTINGS = "slide-form-analyzer:lastSettings:v1";
 
-function loadLastSettings(): CaptureSettings {
-  const fallback: CaptureSettings = {
+interface SavedNonViewSettings {
+  sport: Sport;
+  technique: Technique;
+  capture: CaptureType;
+  direction: Direction;
+}
+
+/**
+ * 向き（view）は前回の選択を引き継がず毎回選んでもらうため、view 以外のみ保存・復元する。
+ */
+function loadLastNonViewSettings(): SavedNonViewSettings {
+  const fallback: SavedNonViewSettings = {
     sport: "ski",
     technique: "carving",
     capture: "follow",
-    view: "back",
     direction: "toRight",
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<CaptureSettings>;
+    const parsed = JSON.parse(raw) as Partial<SavedNonViewSettings>;
     return {
       sport: parsed.sport === "inline" ? "inline" : "ski",
       technique:
@@ -61,10 +77,6 @@ function loadLastSettings(): CaptureSettings {
             ? "other"
             : "carving",
       capture: parsed.capture === "pan" ? "pan" : "follow",
-      view:
-        parsed.view === "side" || parsed.view === "front" || parsed.view === "back"
-          ? parsed.view
-          : "back",
       direction: parsed.direction === "toLeft" ? "toLeft" : "toRight",
     };
   } catch {
@@ -72,7 +84,7 @@ function loadLastSettings(): CaptureSettings {
   }
 }
 
-function saveLastSettings(settings: CaptureSettings): void {
+function saveLastNonViewSettings(settings: SavedNonViewSettings): void {
   try {
     localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
   } catch {
@@ -152,11 +164,11 @@ export function mountStage2App(root: HTMLElement): void {
             </div>
 
             <div class="field">
-              <label>見えている向き（向きが変わらない範囲を選んでください）</label>
-              <div class="segmented-3">
-                <button id="btn-view-side" type="button">真横</button>
-                <button id="btn-view-front" type="button">正面</button>
-                <button id="btn-view-back" type="button">後ろ</button>
+              <label>見えている向き（毎回選んでください・向きが変わらない範囲のみ）</label>
+              <div class="view-choice-list">
+                <button id="btn-view-front" type="button">正面：滑る人の顔が見える（こちらに向かってくる）</button>
+                <button id="btn-view-back" type="button">後ろ：滑る人の背中が見える（離れていく、または後ろから追う）</button>
+                <button id="btn-view-side" type="button">真横：滑る人の横側が見える</button>
               </div>
             </div>
 
@@ -307,13 +319,40 @@ export function mountStage2App(root: HTMLElement): void {
             </div>
           </div>
 
-          <!-- 右カラム：左右別集計・ターン編集・左右入替・ρ指定・検出率 -->
+          <!-- 右カラム：向き変更・品質確認・左右別集計・ぶれ比較・ターン編集・左右入替・ρ指定・検出率 -->
           <div>
+            <div class="card">
+              <h2>見えている向き（再検出なしで計算し直し）</h2>
+              <div class="view-choice-list">
+                <button id="btn-res-view-front" type="button">正面：滑る人の顔が見える（こちらに向かってくる）</button>
+                <button id="btn-res-view-back" type="button">後ろ：滑る人の背中が見える（離れていく、または後ろから追う）</button>
+                <button id="btn-res-view-side" type="button">真横：滑る人の横側が見える</button>
+              </div>
+              <div id="res-field-direction" class="field hidden" style="margin-top: 8px; margin-bottom: 0;">
+                <label>進む方向（真横のみ）</label>
+                <div class="segmented">
+                  <button id="btn-res-dir-right" type="button">画面の右へ</button>
+                  <button id="btn-res-dir-left" type="button">画面の左へ</button>
+                </div>
+              </div>
+            </div>
+
             <div class="card">
               <h2>左右別の指標（5章）</h2>
               <p id="res-view-note" class="info-text"></p>
               <div id="res-summary-table"></div>
+              <div id="res-view-mismatch-warn" class="error-box hidden"></div>
+              <div id="res-quality-checks" class="info-text" style="margin-top: 8px;"></div>
               <div id="res-low-warning" class="warn-box hidden"></div>
+            </div>
+
+            <div class="card">
+              <h2>ぶれの確認（同じ動画・範囲の3回比較）</h2>
+              <p id="variance-note" class="info-text"></p>
+              <div id="variance-table-wrap"></div>
+              <div class="btn-row" style="margin-top: 8px;">
+                <button id="btn-clear-variance" type="button">比較履歴をクリア</button>
+              </div>
             </div>
 
             <div class="card">
@@ -483,9 +522,22 @@ export function mountStage2App(root: HTMLElement): void {
   const metricsChart = root.querySelector<HTMLCanvasElement>("#metrics-chart")!;
   const chartNote = root.querySelector<HTMLElement>("#chart-note")!;
 
+  const btnResViewFront = root.querySelector<HTMLButtonElement>("#btn-res-view-front")!;
+  const btnResViewBack = root.querySelector<HTMLButtonElement>("#btn-res-view-back")!;
+  const btnResViewSide = root.querySelector<HTMLButtonElement>("#btn-res-view-side")!;
+  const resFieldDirection = root.querySelector<HTMLElement>("#res-field-direction")!;
+  const btnResDirRight = root.querySelector<HTMLButtonElement>("#btn-res-dir-right")!;
+  const btnResDirLeft = root.querySelector<HTMLButtonElement>("#btn-res-dir-left")!;
+
   const resViewNote = root.querySelector<HTMLElement>("#res-view-note")!;
   const resSummaryTable = root.querySelector<HTMLElement>("#res-summary-table")!;
+  const resViewMismatchWarn = root.querySelector<HTMLElement>("#res-view-mismatch-warn")!;
+  const resQualityChecks = root.querySelector<HTMLElement>("#res-quality-checks")!;
   const resLowWarning = root.querySelector<HTMLElement>("#res-low-warning")!;
+
+  const varianceNote = root.querySelector<HTMLElement>("#variance-note")!;
+  const varianceTableWrap = root.querySelector<HTMLElement>("#variance-table-wrap")!;
+  const btnClearVariance = root.querySelector<HTMLButtonElement>("#btn-clear-variance")!;
 
   const turnHelpText = root.querySelector<HTMLElement>("#turn-help-text")!;
   const turnListEl = root.querySelector<HTMLElement>("#turn-list")!;
@@ -526,8 +578,9 @@ export function mountStage2App(root: HTMLElement): void {
 
   const detector = new PoseDetector();
 
-  // 状態
-  let settings: CaptureSettings = loadLastSettings();
+  // 状態（向きは前回を引き継がず毎回選んでもらうため初期値 null）
+  let nonViewSettings: SavedNonViewSettings = loadLastNonViewSettings();
+  let selectedView: ViewType | null = null;
   let currentObjectUrl: string | null = null;
   let videoName = "";
   let videoDuration = 0;
@@ -557,83 +610,99 @@ export function mountStage2App(root: HTMLElement): void {
   let rollBottomPt: Point2D | null = null;
   let lastChartBounds = { padLeft: 46, padRight: 14, minT: 0, maxT: 1 };
 
+  // ぶれの確認用：同じ動画・範囲の分析履歴（最大3回分）
+  interface RunRecord {
+    runId: number;
+    key: string;
+    summary: MetricSummary;
+  }
+  let runSeq = 0;
+  let currentRunId = 0;
+  let runHistory: RunRecord[] = [];
+
+  function makeRunKey(name: string, s: number, e: number): string {
+    return `${name}::${s.toFixed(1)}-${e.toFixed(1)}`;
+  }
+
   // 撮影条件 UI の同期
   function syncSettingsUI(): void {
-    btnSportSki.classList.toggle("btn-active", settings.sport === "ski");
-    btnSportInline.classList.toggle("btn-active", settings.sport === "inline");
+    btnSportSki.classList.toggle("btn-active", nonViewSettings.sport === "ski");
+    btnSportInline.classList.toggle("btn-active", nonViewSettings.sport === "inline");
 
     // レールターンはインラインのみ（4.1）
-    btnTechRail.disabled = settings.sport !== "inline";
-    if (settings.sport !== "inline" && settings.technique === "rail") {
-      settings.technique = "carving";
+    btnTechRail.disabled = nonViewSettings.sport !== "inline";
+    if (nonViewSettings.sport !== "inline" && nonViewSettings.technique === "rail") {
+      nonViewSettings.technique = "carving";
     }
-    btnTechCarving.classList.toggle("btn-active", settings.technique === "carving");
-    btnTechRail.classList.toggle("btn-active", settings.technique === "rail");
-    btnTechOther.classList.toggle("btn-active", settings.technique === "other");
+    btnTechCarving.classList.toggle(
+      "btn-active",
+      nonViewSettings.technique === "carving"
+    );
+    btnTechRail.classList.toggle("btn-active", nonViewSettings.technique === "rail");
+    btnTechOther.classList.toggle("btn-active", nonViewSettings.technique === "other");
 
-    btnCapPan.classList.toggle("btn-active", settings.capture === "pan");
-    btnCapFollow.classList.toggle("btn-active", settings.capture === "follow");
+    btnCapPan.classList.toggle("btn-active", nonViewSettings.capture === "pan");
+    btnCapFollow.classList.toggle("btn-active", nonViewSettings.capture === "follow");
 
-    btnViewSide.classList.toggle("btn-active", settings.view === "side");
-    btnViewFront.classList.toggle("btn-active", settings.view === "front");
-    btnViewBack.classList.toggle("btn-active", settings.view === "back");
+    btnViewSide.classList.toggle("btn-active", selectedView === "side");
+    btnViewFront.classList.toggle("btn-active", selectedView === "front");
+    btnViewBack.classList.toggle("btn-active", selectedView === "back");
 
-    fieldDirection.classList.toggle("hidden", settings.view !== "side");
-    btnDirRight.classList.toggle("btn-active", settings.direction !== "toLeft");
-    btnDirLeft.classList.toggle("btn-active", settings.direction === "toLeft");
+    fieldDirection.classList.toggle("hidden", selectedView !== "side");
+    btnDirRight.classList.toggle("btn-active", nonViewSettings.direction !== "toLeft");
+    btnDirLeft.classList.toggle("btn-active", nonViewSettings.direction === "toLeft");
 
-    saveLastSettings(settings);
+    saveLastNonViewSettings(nonViewSettings);
+    updateStartButton();
   }
 
   btnSportSki.addEventListener("click", () => {
-    settings.sport = "ski" as Sport;
+    nonViewSettings.sport = "ski" as Sport;
     syncSettingsUI();
   });
   btnSportInline.addEventListener("click", () => {
-    settings.sport = "inline" as Sport;
+    nonViewSettings.sport = "inline" as Sport;
     syncSettingsUI();
   });
   btnTechCarving.addEventListener("click", () => {
-    settings.technique = "carving" as Technique;
+    nonViewSettings.technique = "carving" as Technique;
     syncSettingsUI();
   });
   btnTechRail.addEventListener("click", () => {
-    if (settings.sport !== "inline") return;
-    settings.technique = "rail" as Technique;
+    if (nonViewSettings.sport !== "inline") return;
+    nonViewSettings.technique = "rail" as Technique;
     syncSettingsUI();
   });
   btnTechOther.addEventListener("click", () => {
-    settings.technique = "other" as Technique;
+    nonViewSettings.technique = "other" as Technique;
     syncSettingsUI();
   });
   btnCapPan.addEventListener("click", () => {
-    settings.capture = "pan" as CaptureType;
+    nonViewSettings.capture = "pan" as CaptureType;
     syncSettingsUI();
   });
   btnCapFollow.addEventListener("click", () => {
-    settings.capture = "follow" as CaptureType;
-    // 4.1 追い撮りを選んだら、向きは「後ろ」を初期値にする
-    settings.view = "back";
+    nonViewSettings.capture = "follow" as CaptureType;
     syncSettingsUI();
   });
   btnViewSide.addEventListener("click", () => {
-    settings.view = "side" as ViewType;
+    selectedView = "side";
     syncSettingsUI();
   });
   btnViewFront.addEventListener("click", () => {
-    settings.view = "front" as ViewType;
+    selectedView = "front";
     syncSettingsUI();
   });
   btnViewBack.addEventListener("click", () => {
-    settings.view = "back" as ViewType;
+    selectedView = "back";
     syncSettingsUI();
   });
   btnDirRight.addEventListener("click", () => {
-    settings.direction = "toRight" as Direction;
+    nonViewSettings.direction = "toRight" as Direction;
     syncSettingsUI();
   });
   btnDirLeft.addEventListener("click", () => {
-    settings.direction = "toLeft" as Direction;
+    nonViewSettings.direction = "toLeft" as Direction;
     syncSettingsUI();
   });
   syncSettingsUI();
@@ -648,10 +717,16 @@ export function mountStage2App(root: HTMLElement): void {
   }
 
   function updateStartButton(): void {
-    const ready = videoDuration > 0 && initialBox !== null && endSec > startSec;
+    const ready =
+      videoDuration > 0 &&
+      initialBox !== null &&
+      selectedView !== null &&
+      endSec > startSec;
     btnStartAnalysis.disabled = !ready;
     if (videoDuration <= 0) {
       startHint.textContent = "動画を選ぶと開始位置と囲みを設定できます。";
+    } else if (!selectedView) {
+      startHint.textContent = "「見えている向き」を選んでください。";
     } else if (!initialBox) {
       startHint.textContent = "最初のコマで滑走者を四角く囲むと開始できます。";
     } else {
@@ -1042,12 +1117,22 @@ export function mountStage2App(root: HTMLElement): void {
       detectionRate,
     };
 
+    // 同じ実行回の履歴エントリを最新集計で更新する
+    const idx = runHistory.findIndex((r) => r.runId === currentRunId);
+    if (idx >= 0) {
+      runHistory[idx] = { ...runHistory[idx], summary };
+    }
+
     refreshResultUI();
   }
 
   // 分析実行
   btnStartAnalysis.addEventListener("click", async () => {
-    if (!initialBox || videoDuration <= 0) return;
+    if (!initialBox || videoDuration <= 0 || !selectedView) return;
+    const activeSettings: CaptureSettings = {
+      ...nonViewSettings,
+      view: selectedView,
+    };
 
     showScreen("analyzing");
     analyzeProgressFill.style.width = "0%";
@@ -1174,20 +1259,45 @@ export function mountStage2App(root: HTMLElement): void {
 
     const smoothedFrames = cleanAndSmoothPoseFrames(rawFrames, fps);
     const rollRefs: RollRef[] = [];
-    const frameMetrics = computeAllFrameMetrics(smoothedFrames, settings, rollRefs);
-    const autoTurns = settings.view === "side" ? [] : detectTurns(frameMetrics);
-    const turns = populateTurnValues(autoTurns, smoothedFrames, frameMetrics, settings);
+    const frameMetrics = computeAllFrameMetrics(
+      smoothedFrames,
+      activeSettings,
+      rollRefs
+    );
+    const autoTurns =
+      activeSettings.view === "side" ? [] : detectTurns(frameMetrics);
+    const turns = populateTurnValues(
+      autoTurns,
+      smoothedFrames,
+      frameMetrics,
+      activeSettings
+    );
     const summary = summarizeTurns(turns);
     const turnDurationSummary = summarizeTurnDurations(turns);
     const kneeSummary = summarizeKneeAngles(turns);
-    const detectionRate = computeDetectionRate(rawFrames, frameMetrics, settings.view);
+    const detectionRate = computeDetectionRate(
+      rawFrames,
+      frameMetrics,
+      activeSettings.view
+    );
+
+    const actualRange = { startSec, endSec: rawFrames[rawFrames.length - 1].t };
+    currentRunId = ++runSeq;
+    const key = makeRunKey(videoName, startSec, endSec);
+    runHistory.push({ runId: currentRunId, key, summary });
+    // 同じ動画・範囲の履歴は直近3回分のみ保持
+    const sameKeyCount = runHistory.filter((r) => r.key === key).length;
+    if (sameKeyCount > 3) {
+      const oldestIdx = runHistory.findIndex((r) => r.key === key);
+      if (oldestIdx >= 0) runHistory.splice(oldestIdx, 1);
+    }
 
     currentResult = {
       videoName,
       videoWidth,
       videoHeight,
-      settings: { ...settings },
-      range: { startSec, endSec: rawFrames[rawFrames.length - 1].t },
+      settings: { ...activeSettings },
+      range: actualRange,
       fps,
       rawFrames,
       smoothedFrames,
@@ -1227,6 +1337,52 @@ export function mountStage2App(root: HTMLElement): void {
     if (!currentResult) return;
     const r = currentResult;
     const isSide = r.settings.view === "side";
+
+    // 結果画面での向き切替ボタンを同期
+    btnResViewFront.classList.toggle("btn-active", r.settings.view === "front");
+    btnResViewBack.classList.toggle("btn-active", r.settings.view === "back");
+    btnResViewSide.classList.toggle("btn-active", r.settings.view === "side");
+    resFieldDirection.classList.toggle("hidden", !isSide);
+    btnResDirRight.classList.toggle(
+      "btn-active",
+      r.settings.direction !== "toLeft"
+    );
+    btnResDirLeft.classList.toggle(
+      "btn-active",
+      r.settings.direction === "toLeft"
+    );
+
+    // 向きの確認（正面・後ろの肩左右チェック）と大きさの確認（画面高さの1/3未満）
+    const mismatch = evaluateViewMismatch(r.rawFrames, r.settings.view);
+    if (mismatch.shouldWarn) {
+      resViewMismatchWarn.textContent =
+        "撮影の向きか、骨格の左右が逆かもしれません";
+      resViewMismatchWarn.classList.remove("hidden");
+    } else {
+      resViewMismatchWarn.classList.add("hidden");
+    }
+
+    const smallReport = evaluateSmallSubjectRatio(r.rawFrames, r.videoHeight);
+    const mismatchText =
+      r.settings.view === "side"
+        ? "向きの確認：真横のため対象外"
+        : mismatch.ratio === null
+          ? "向きの確認：測定不可（両肩がそろったコマなし）"
+          : `選んだ向きと合わないコマ：${(mismatch.ratio * 100).toFixed(1)}%（${
+              mismatch.mismatchCount
+            }/${mismatch.evaluatedCount}コマ）`;
+    const smallText =
+      smallReport.ratio === null
+        ? "大きさの確認（画面の1/3未満）：測定不可"
+        : `滑走者の高さが画面の3分の1未満のコマ：${(
+            smallReport.ratio * 100
+          ).toFixed(1)}%（${smallReport.smallCount}/${
+            smallReport.evaluatedCount
+          }コマ）`;
+    resQualityChecks.innerHTML = `${mismatchText}<br>${smallText}`;
+
+    // ぶれの確認（同じ動画・範囲の最大3回比較）
+    renderVarianceTable();
 
     // 左右別の指標テーブル
     if (isSide) {
@@ -1394,6 +1550,52 @@ export function mountStage2App(root: HTMLElement): void {
     if (!currentResult) return;
     const r = currentResult;
     const isSide = r.settings.view === "side";
+
+    // 結果画面での向き切替ボタンを同期
+    btnResViewFront.classList.toggle("btn-active", r.settings.view === "front");
+    btnResViewBack.classList.toggle("btn-active", r.settings.view === "back");
+    btnResViewSide.classList.toggle("btn-active", r.settings.view === "side");
+    resFieldDirection.classList.toggle("hidden", !isSide);
+    btnResDirRight.classList.toggle(
+      "btn-active",
+      r.settings.direction !== "toLeft"
+    );
+    btnResDirLeft.classList.toggle(
+      "btn-active",
+      r.settings.direction === "toLeft"
+    );
+
+    // 向きの確認（正面・後ろの肩左右チェック）と大きさの確認（画面高さの1/3未満）
+    const mismatch = evaluateViewMismatch(r.rawFrames, r.settings.view);
+    if (mismatch.shouldWarn) {
+      resViewMismatchWarn.textContent =
+        "撮影の向きか、骨格の左右が逆かもしれません";
+      resViewMismatchWarn.classList.remove("hidden");
+    } else {
+      resViewMismatchWarn.classList.add("hidden");
+    }
+
+    const smallReport = evaluateSmallSubjectRatio(r.rawFrames, r.videoHeight);
+    const mismatchText =
+      r.settings.view === "side"
+        ? "向きの確認：真横のため対象外"
+        : mismatch.ratio === null
+          ? "向きの確認：測定不可（両肩がそろったコマなし）"
+          : `選んだ向きと合わないコマ：${(mismatch.ratio * 100).toFixed(1)}%（${
+              mismatch.mismatchCount
+            }/${mismatch.evaluatedCount}コマ）`;
+    const smallText =
+      smallReport.ratio === null
+        ? "大きさの確認（画面の1/3未満）：測定不可"
+        : `滑走者の高さが画面の3分の1未満のコマ：${(
+            smallReport.ratio * 100
+          ).toFixed(1)}%（${smallReport.smallCount}/${
+            smallReport.evaluatedCount
+          }コマ）`;
+    resQualityChecks.innerHTML = `${mismatchText}<br>${smallText}`;
+
+    // ぶれの確認（同じ動画・範囲の最大3回比較）
+    renderVarianceTable();
 
     if (r.turns.length === 0) {
       turnListEl.innerHTML = `<p class="info-text">ターンがありません。</p>`;
@@ -1811,7 +2013,131 @@ export function mountStage2App(root: HTMLElement): void {
   btnSpeed050.addEventListener("click", () => setSpeed(0.5, btnSpeed050));
   btnSpeed100.addEventListener("click", () => setSpeed(1.0, btnSpeed100));
 
+  // 結果画面での向き・進行方向の変更（骨格検出をやり直さず、指標とターンだけ再計算）
+  function changeResultView(newView: ViewType): void {
+    if (!currentResult || currentResult.settings.view === newView) return;
+    currentResult = {
+      ...currentResult,
+      settings: { ...currentResult.settings, view: newView },
+    };
+    recomputeAnalysis(currentResult.rawFrames, currentResult.rollRefs, null, true);
+  }
+  btnResViewFront.addEventListener("click", () => changeResultView("front"));
+  btnResViewBack.addEventListener("click", () => changeResultView("back"));
+  btnResViewSide.addEventListener("click", () => changeResultView("side"));
+
+  btnResDirRight.addEventListener("click", () => {
+    if (!currentResult || currentResult.settings.direction === "toRight") return;
+    currentResult = {
+      ...currentResult,
+      settings: { ...currentResult.settings, direction: "toRight" },
+    };
+    recomputeAnalysis(
+      currentResult.rawFrames,
+      currentResult.rollRefs,
+      currentResult.turns,
+      false
+    );
+  });
+  btnResDirLeft.addEventListener("click", () => {
+    if (!currentResult || currentResult.settings.direction === "toLeft") return;
+    currentResult = {
+      ...currentResult,
+      settings: { ...currentResult.settings, direction: "toLeft" },
+    };
+    recomputeAnalysis(
+      currentResult.rawFrames,
+      currentResult.rollRefs,
+      currentResult.turns,
+      false
+    );
+  });
+
+  // ぶれの確認テーブル描画
+  function renderVarianceTable(): void {
+    if (!currentResult) return;
+    const key = makeRunKey(currentResult.videoName, startSec, endSec);
+    const matchingRuns = runHistory.filter((r) => r.key === key).slice(-3);
+
+    varianceNote.textContent =
+      matchingRuns.length < 3
+        ? `同じ動画・範囲で ${matchingRuns.length} / 3 回分を記録中。囲み方を変えて再分析すると3回並べて比較できます。`
+        : "同じ動画・範囲の直近3回分を比較しています（意味のある差の半分を超えると印が付きます）。";
+
+    const rows = buildVarianceRows(
+      matchingRuns.map((r) => r.summary),
+      currentResult.settings.view
+    );
+
+    const metricLabel = (id: MetricId): { name: string; digits: number; unit: string } => {
+      switch (id) {
+        case "inner-lead":
+          return { name: "① 内足の出方", digits: 2, unit: "" };
+        case "outer-extend":
+          return { name: "③ 外足の伸び", digits: 2, unit: "" };
+        case "angulation":
+          return { name: "④ くの字の角度", digits: 1, unit: "°" };
+        case "shin":
+          return { name: "⑤ すねの角度差", digits: 1, unit: "°" };
+      }
+    };
+
+    const bodyHtml = rows
+      .map((row) => {
+        const meta = metricLabel(row.metric);
+        const sideLbl = row.side === "left" ? "左" : "右";
+        const c1 = fmtNum(row.values[0], meta.digits, meta.unit);
+        const c2 = fmtNum(row.values[1], meta.digits, meta.unit);
+        const c3 = fmtNum(row.values[2], meta.digits, meta.unit);
+        const spreadStr = fmtNum(row.spread, meta.digits, meta.unit);
+        const halfStr = `${row.halfThreshold.toFixed(meta.digits === 2 ? 2 : 1)}${meta.unit}`;
+        const statusCell =
+          row.spread === null
+            ? `<span class="unmeasurable-text">比較不足</span>`
+            : row.exceedsHalf
+              ? `<span class="variance-flag">⚠ 半分超(&gt;${halfStr})</span>`
+              : `<span class="variance-ok">OK(&le;${halfStr})</span>`;
+
+        return `
+          <tr class="${row.exceedsHalf ? "variance-warn-row" : ""}">
+            <td>${meta.name}（${sideLbl}）</td>
+            <td class="num">${c1}</td>
+            <td class="num">${c2}</td>
+            <td class="num">${c3}</td>
+            <td class="num">${spreadStr}</td>
+            <td>${statusCell}</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    varianceTableWrap.innerHTML = `
+      <table class="metrics-table">
+        <thead>
+          <tr>
+            <th>指標（左右）</th>
+            <th>1回目</th>
+            <th>2回目</th>
+            <th>3回目</th>
+            <th>最大−最小</th>
+            <th>基準の半分</th>
+          </tr>
+        </thead>
+        <tbody>${bodyHtml}</tbody>
+      </table>
+    `;
+  }
+
+  btnClearVariance.addEventListener("click", () => {
+    if (!currentResult) return;
+    const key = makeRunKey(currentResult.videoName, startSec, endSec);
+    runHistory = runHistory.filter((r) => r.key !== key);
+    renderVarianceTable();
+  });
+
   btnRetrySame.addEventListener("click", async () => {
+    selectedView = null;
+    syncSettingsUI();
     showScreen("setup");
     await seekVideo(video, startSec);
     drawSetupFrame();
@@ -1819,6 +2145,8 @@ export function mountStage2App(root: HTMLElement): void {
   });
 
   btnNewVideo.addEventListener("click", () => {
+    selectedView = null;
+    syncSettingsUI();
     showScreen("setup");
     fileInput.value = "";
     fileInput.click();

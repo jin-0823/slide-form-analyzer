@@ -54,9 +54,21 @@ export const CONFIG = {
   /** 【仮】ターンの値を出すために必要な最小有効コマ数 */
   TURN_MIN_VALID_FRAMES: 5,
 
-  // 5.11 検出率
+  // 5.11 検出率・品質確認
   /** 【仮】この値未満の検出率では撮り直しを案内する */
   MIN_DETECTION_RATE: 0.7,
+  /** 選んだ向きと合わないコマの割合がこの値を超えたら警告する */
+  VIEW_MISMATCH_WARN_RATIO: 0.3,
+  /** 11章：画面の高さに対する滑走者の最小目安（1/3） */
+  MIN_SUBJECT_HEIGHT_RATIO: 1 / 3,
+
+  // 6.3 意味のある差【仮】
+  MEANINGFUL_DIFF: {
+    "inner-lead": 0.1,
+    "outer-extend": 0.08,
+    angulation: 6,
+    shin: 8,
+  },
 } as const;
 
 /**
