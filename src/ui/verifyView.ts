@@ -1,3 +1,4 @@
+import { fixBriefLeftRightFlips } from "../analysis/flipFix";
 import {
   pickEvenlySpacedIndices,
   summarizeModelVerification,
@@ -6,7 +7,7 @@ import {
   type ModelSampleResult,
 } from "../analysis/verify";
 import type { PoseDetector } from "../pose/detector";
-import type { JointName, PoseFrame } from "../types";
+import type { FpsOption, JointName, PoseFrame, PoseModelVariant } from "../types";
 import { seekVideo } from "../video/frames";
 import { drawSkeletonOverlay, type DotSizePreset } from "./skeleton";
 
@@ -49,17 +50,21 @@ export async function runSkeletonVerificationView(
   params: {
     video: HTMLVideoElement;
     rawFrames: PoseFrame[];
+    correctedFrames: PoseFrame[];
+    analyzedModel: PoseModelVariant;
+    fps: FpsOption;
     detector: PoseDetector;
     dotSize?: DotSizePreset;
     onBack: () => void;
   }
 ): Promise<void> {
-  const { video, rawFrames, detector, onBack } = params;
+  const { video, rawFrames, correctedFrames, analyzedModel, fps, detector, onBack } = params;
   const dotSize: DotSizePreset = params.dotSize ?? "medium";
   const indices = pickEvenlySpacedIndices(rawFrames.length, 20);
   const selectedFrames = indices.map((idx) => ({
     frameIdx: idx,
     frame: rawFrames[idx],
+    correctedFrame: correctedFrames[idx] ?? rawFrames[idx],
   }));
 
   container.innerHTML = `
@@ -156,17 +161,19 @@ export async function runSkeletonVerificationView(
   });
   if (signal.aborted) return;
 
-  const mpSamples: ModelSampleResult[] = [];
+  const mpRawSamples: ModelSampleResult[] = [];
   const mpStart = performance.now();
   for (let i = 0; i < selectedFrames.length; i++) {
     if (signal.aborted) return;
-    const { frame } = selectedFrames[i];
+    const { frame, correctedFrame } = selectedFrames[i];
     await seekVideo(video, frame.t, signal);
     const outcome = await detector.detectInCrop(video, frame.cropRect);
-    mpSamples.push({
+    mpRawSamples.push({
       t: frame.t,
       cropRect: frame.cropRect,
-      landmarks: outcome.landmarks,
+      // 既にMediaPipe Fullで全コマ分析済みならその補正後骨格をそのまま使う
+      landmarks:
+        analyzedModel === "full" ? correctedFrame.landmarks : outcome.landmarks,
       hasAllRequiredJoints: outcome.hasAllRequiredJoints,
       rawScores: outcome.rawScores,
     });
@@ -174,6 +181,22 @@ export async function runSkeletonVerificationView(
     updateProgress(`MediaPipe Full で検出中… (${i + 1}/${selectedFrames.length})`);
     await new Promise((r) => setTimeout(r, 0));
   }
+  const mpFixedFrames =
+    analyzedModel === "full"
+      ? null
+      : fixBriefLeftRightFlips(
+          mpRawSamples.map((s) => ({
+            t: s.t,
+            cropRect: s.cropRect,
+            landmarks: s.landmarks,
+            hasAllRequiredJoints: s.hasAllRequiredJoints,
+          })),
+          fps
+        ).frames;
+  const mpSamples: ModelSampleResult[] = mpRawSamples.map((s, i) => ({
+    ...s,
+    landmarks: mpFixedFrames ? mpFixedFrames[i].landmarks : s.landmarks,
+  }));
   const mpBundle: ModelRunBundle = {
     modelName: "MediaPipe Full",
     dtype: detector.dtype,
@@ -183,24 +206,26 @@ export async function runSkeletonVerificationView(
     reviews: new Array(selectedFrames.length).fill(null),
   };
 
-  // 3. ViTPose で同じ 20 コマを推論
+  // 3. ViTPose で同じ 20 コマを推論（補正後の骨格を表示）
   updateProgress("ViTPose（Hugging Face）を読み込んでいます…");
   await detector.init("vitpose", (msg) => {
     statusEl.textContent = msg;
   });
   if (signal.aborted) return;
 
-  const vpSamples: ModelSampleResult[] = [];
+  const vpRawSamples: ModelSampleResult[] = [];
   const vpStart = performance.now();
   for (let i = 0; i < selectedFrames.length; i++) {
     if (signal.aborted) return;
-    const { frame } = selectedFrames[i];
+    const { frame, correctedFrame } = selectedFrames[i];
     await seekVideo(video, frame.t, signal);
     const outcome = await detector.detectInCrop(video, frame.cropRect);
-    vpSamples.push({
+    vpRawSamples.push({
       t: frame.t,
       cropRect: frame.cropRect,
-      landmarks: outcome.landmarks,
+      // 既にViTPoseで全コマ分析済みならその補正後骨格をそのまま使う
+      landmarks:
+        analyzedModel === "vitpose" ? correctedFrame.landmarks : outcome.landmarks,
       hasAllRequiredJoints: outcome.hasAllRequiredJoints,
       rawScores: outcome.rawScores,
     });
@@ -208,6 +233,22 @@ export async function runSkeletonVerificationView(
     updateProgress(`ViTPose で検出中… (${i + 1}/${selectedFrames.length})`);
     await new Promise((r) => setTimeout(r, 0));
   }
+  const vpFixedFrames =
+    analyzedModel === "vitpose"
+      ? null
+      : fixBriefLeftRightFlips(
+          vpRawSamples.map((s) => ({
+            t: s.t,
+            cropRect: s.cropRect,
+            landmarks: s.landmarks,
+            hasAllRequiredJoints: s.hasAllRequiredJoints,
+          })),
+          fps
+        ).frames;
+  const vpSamples: ModelSampleResult[] = vpRawSamples.map((s, i) => ({
+    ...s,
+    landmarks: vpFixedFrames ? vpFixedFrames[i].landmarks : s.landmarks,
+  }));
   const vpBundle: ModelRunBundle = {
     modelName: "ViTPose",
     dtype: detector.dtype,

@@ -1,3 +1,4 @@
+import { fixBriefLeftRightFlips } from "../analysis/flipFix";
 import { computeAllFrameMetrics, tiltDeg } from "../analysis/metrics";
 import {
   buildVarianceRows,
@@ -312,6 +313,10 @@ export function mountStage2App(root: HTMLElement): void {
                 </div>
               </div>
               <label class="checkbox-row">
+                <input id="chk-show-corrected" type="checkbox" checked />
+                補正後の骨格を表示する（OFFで補正前を表示）
+              </label>
+              <label class="checkbox-row">
                 <input id="chk-show-crop" type="checkbox" checked />
                 切り抜き枠（緑の破線）を表示する
               </label>
@@ -409,11 +414,13 @@ export function mountStage2App(root: HTMLElement): void {
               <div id="roll-ref-list" style="margin-top: 8px;"></div>
             </div>
 
-            <!-- 左右の入れ替え（5.3） -->
+            <!-- 左右反転の自動補正と手動の左右入れ替え（4.5 / 5.3） -->
             <div class="card">
-              <h2>骨格の左右を入れ替える（5.3）</h2>
+              <h2>骨格の左右反転補正と入れ替え（4.5 / 5.3）</h2>
+              <p id="flip-fix-summary" class="info-text"></p>
+              <div id="flip-suspect-list" class="turn-list" style="margin-bottom: 10px;"></div>
               <p class="info-text">
-                左右の足が入れ替わって検出された範囲があれば、開始〜終了時刻を指定して左右を反転できます。
+                左右の足が入れ替わって検出された範囲があれば、開始〜終了時刻を指定して手動で左右を反転できます。
               </p>
               <div class="inline-form-grid">
                 <div>
@@ -536,6 +543,7 @@ export function mountStage2App(root: HTMLElement): void {
   const btnDotSmall = root.querySelector<HTMLButtonElement>("#btn-dot-small")!;
   const btnDotMedium = root.querySelector<HTMLButtonElement>("#btn-dot-medium")!;
   const btnDotLarge = root.querySelector<HTMLButtonElement>("#btn-dot-large")!;
+  const chkShowCorrected = root.querySelector<HTMLInputElement>("#chk-show-corrected")!;
   const chkShowCrop = root.querySelector<HTMLInputElement>("#chk-show-crop")!;
   const chkShowLabels = root.querySelector<HTMLInputElement>("#chk-show-labels")!;
 
@@ -574,6 +582,8 @@ export function mountStage2App(root: HTMLElement): void {
   const btnToggleRollPick = root.querySelector<HTMLButtonElement>("#btn-toggle-roll-pick")!;
   const rollRefList = root.querySelector<HTMLElement>("#roll-ref-list")!;
 
+  const flipFixSummaryEl = root.querySelector<HTMLElement>("#flip-fix-summary")!;
+  const flipSuspectListEl = root.querySelector<HTMLElement>("#flip-suspect-list")!;
   const inputSwapStart = root.querySelector<HTMLInputElement>("#input-swap-start")!;
   const inputSwapEnd = root.querySelector<HTMLInputElement>("#input-swap-end")!;
   const btnSetSwapStart = root.querySelector<HTMLButtonElement>("#btn-set-swap-start")!;
@@ -1073,7 +1083,7 @@ export function mountStage2App(root: HTMLElement): void {
   }
 
   /**
-   * 骨格データから 4.5 整理 → 5章 指標計算 → ターン集計 までを一括で再計算する。
+   * 骨格データから 4.5（左右反転補正 → 補間・平滑化）→ 5章 指標計算 → ターン集計 を再計算する。
    */
   function recomputeAnalysis(
     rawFrames: PoseFrame[],
@@ -1082,7 +1092,11 @@ export function mountStage2App(root: HTMLElement): void {
     reDetectTurns: boolean
   ): void {
     if (!currentResult) return;
-    const smoothedFrames = cleanAndSmoothPoseFrames(rawFrames, currentResult.fps);
+    const flipRes = fixBriefLeftRightFlips(rawFrames, currentResult.fps);
+    const smoothedFrames = cleanAndSmoothPoseFrames(
+      flipRes.frames,
+      currentResult.fps
+    );
     const frameMetrics = computeAllFrameMetrics(
       smoothedFrames,
       currentResult.settings,
@@ -1115,6 +1129,12 @@ export function mountStage2App(root: HTMLElement): void {
     currentResult = {
       ...currentResult,
       rawFrames,
+      flipFixedFrames: flipRes.frames,
+      flipFixSummary: {
+        fixedIntervalCount: flipRes.fixedIntervalCount,
+        fixedFrameCount: flipRes.fixedFrameCount,
+        suspectIntervals: flipRes.suspectIntervals,
+      },
       smoothedFrames,
       rollRefs,
       frameMetrics,
@@ -1266,7 +1286,8 @@ export function mountStage2App(root: HTMLElement): void {
       return;
     }
 
-    const smoothedFrames = cleanAndSmoothPoseFrames(rawFrames, fps);
+    const flipRes = fixBriefLeftRightFlips(rawFrames, fps);
+    const smoothedFrames = cleanAndSmoothPoseFrames(flipRes.frames, fps);
     const rollRefs: RollRef[] = [];
     const frameMetrics = computeAllFrameMetrics(
       smoothedFrames,
@@ -1309,6 +1330,12 @@ export function mountStage2App(root: HTMLElement): void {
       range: actualRange,
       fps,
       rawFrames,
+      flipFixedFrames: flipRes.frames,
+      flipFixSummary: {
+        fixedIntervalCount: flipRes.fixedIntervalCount,
+        fixedFrameCount: flipRes.fixedFrameCount,
+        suspectIntervals: flipRes.suspectIntervals,
+      },
       smoothedFrames,
       rollRefs,
       frameMetrics,
@@ -1361,8 +1388,8 @@ export function mountStage2App(root: HTMLElement): void {
       r.settings.direction === "toLeft"
     );
 
-    // 向きの確認（正面・後ろの肩左右チェック）と大きさの確認（画面高さの1/3未満）
-    const mismatch = evaluateViewMismatch(r.rawFrames, r.settings.view);
+    // 向きの確認（補正後骨格での正面・後ろの肩左右チェック）と大きさの確認
+    const mismatch = evaluateViewMismatch(r.flipFixedFrames, r.settings.view);
     if (mismatch.shouldWarn) {
       resViewMismatchWarn.textContent =
         "撮影の向きか、骨格の左右が逆かもしれません";
@@ -1542,6 +1569,30 @@ export function mountStage2App(root: HTMLElement): void {
       renderRollRefList();
     }
 
+    // 左右反転の自動補正結果と疑い区間を表示
+    const ff = r.flipFixSummary;
+    flipFixSummaryEl.textContent = `自動補正：${ff.fixedIntervalCount}回（${ff.fixedFrameCount}コマ）を修正 ／ 未修正の疑い区間：${ff.suspectIntervals.length}件`;
+    if (ff.suspectIntervals.length === 0) {
+      flipSuspectListEl.innerHTML = "";
+    } else {
+      flipSuspectListEl.innerHTML = ff.suspectIntervals
+        .map((s, idx) => {
+          const grp = s.group === "upper" ? "肩・腰" : "膝・足首";
+          const reason = s.reason === "tooLong" ? "0.2秒超" : "先頭・末尾";
+          return `
+            <div class="turn-item">
+              <div class="turn-item-header">
+                <span><strong>${grp}</strong> ${s.startSec.toFixed(2)}〜${s.endSec.toFixed(2)}秒（${s.frameCount}コマ・${reason}）</span>
+              </div>
+              <div class="turn-item-actions">
+                <button type="button" data-suspect-idx="${idx}">手動入替に時刻を入れる</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
     // ターン一覧
     turnHelpText.textContent = isSide
       ? "真横の動画では自動検出されないため、下のフォームから各ターン（左／右）を追加してください。"
@@ -1572,8 +1623,8 @@ export function mountStage2App(root: HTMLElement): void {
       r.settings.direction === "toLeft"
     );
 
-    // 向きの確認（正面・後ろの肩左右チェック）と大きさの確認（画面高さの1/3未満）
-    const mismatch = evaluateViewMismatch(r.rawFrames, r.settings.view);
+    // 向きの確認（補正後骨格での正面・後ろの肩左右チェック）と大きさの確認
+    const mismatch = evaluateViewMismatch(r.flipFixedFrames, r.settings.view);
     if (mismatch.shouldWarn) {
       resViewMismatchWarn.textContent =
         "撮影の向きか、骨格の左右が逆かもしれません";
@@ -1832,6 +1883,21 @@ export function mountStage2App(root: HTMLElement): void {
     recomputeAnalysis(currentResult.rawFrames, updated, null, true);
   });
 
+  // 疑い区間の時刻を手動入替欄にセットし、開始時刻へ移動する
+  flipSuspectListEl.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-suspect-idx]"
+    );
+    if (!btn || !currentResult) return;
+    const idx = parseInt(btn.dataset.suspectIdx ?? "-1", 10);
+    const target = currentResult.flipFixSummary.suspectIntervals[idx];
+    if (!target) return;
+    inputSwapStart.value = target.startSec.toFixed(2);
+    inputSwapEnd.value = target.endSec.toFixed(2);
+    stopPlayback();
+    void renderResultFrame(findNearestFrameIndex(target.startSec));
+  });
+
   // 左右の入れ替え（5.3）
   btnSetSwapStart.addEventListener("click", () => {
     if (!currentResult) return;
@@ -1906,7 +1972,9 @@ export function mountStage2App(root: HTMLElement): void {
     currentFrameIndex = clamped;
     resultSeek.value = String(clamped);
 
-    const frame = currentResult.smoothedFrames[clamped];
+    const frame = chkShowCorrected.checked
+      ? currentResult.smoothedFrames[clamped]
+      : currentResult.rawFrames[clamped];
     const fm = currentResult.frameMetrics[clamped];
 
     isSeekingResult = true;
@@ -2069,6 +2137,9 @@ export function mountStage2App(root: HTMLElement): void {
   btnDotMedium.addEventListener("click", () => setDotSize("medium", btnDotMedium));
   btnDotLarge.addEventListener("click", () => setDotSize("large", btnDotLarge));
 
+  chkShowCorrected.addEventListener("change", () => {
+    void renderResultFrame(currentFrameIndex);
+  });
   chkShowCrop.addEventListener("change", () => {
     void renderResultFrame(currentFrameIndex);
   });
@@ -2214,6 +2285,9 @@ export function mountStage2App(root: HTMLElement): void {
     void runSkeletonVerificationView(screenVerify, {
       video,
       rawFrames: currentResult.rawFrames,
+      correctedFrames: currentResult.flipFixedFrames,
+      analyzedModel: currentResult.modelVariant,
+      fps: currentResult.fps,
       detector,
       dotSize,
       onBack: () => {

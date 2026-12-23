@@ -126,8 +126,22 @@ export interface Stage2Result {
   settings: CaptureSettings;
   range: { startSec: number; endSec: number };
   fps: FpsOption;
-  /** 生の検出フレーム（左右入替や再計算の元データ） */
+  /** 生の検出フレーム（補正前・左右入替や再計算の元データ） */
   rawFrames: PoseFrame[];
+  /** 一時的な左右反転の自動補正後フレーム（4.5 先頭） */
+  flipFixedFrames: PoseFrame[];
+  /** 左右反転の自動補正結果サマリー */
+  flipFixSummary: {
+    fixedIntervalCount: number;
+    fixedFrameCount: number;
+    suspectIntervals: {
+      group: "upper" | "lower";
+      startSec: number;
+      endSec: number;
+      frameCount: number;
+      reason: "tooLong" | "atBoundary";
+    }[];
+  };
   /** 整理（補間＋平滑化）後の骨格フレーム */
   smoothedFrames: PoseFrame[];
   /** カメラの傾き ρ の基準点リスト（空なら⑥は参考値） */
