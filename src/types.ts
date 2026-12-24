@@ -175,6 +175,8 @@ export interface Session {
   advice: Advice;
   agreed: boolean | null; // 見た目と合っているか
   coachNote: string;
+  /** 最も差が出た場面の骨格重ねJPEG（長い辺640px、画質0.8、data URL・任意） */
+  keyframeImage?: string;
 }
 
 /** 段階2・3の分析結果（動画再生用の骨格データ＋5章の計算結果＋6章のアドバイス） */

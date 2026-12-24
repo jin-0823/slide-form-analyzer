@@ -40,13 +40,15 @@ export function buildSessionFromResult(params: {
   advice: Advice;
   agreed: boolean | null;
   coachNote: string;
+  keyframeImage?: string;
 }): Session {
-  const { result: r, createdAt, advice, agreed, coachNote } = params;
+  const { result: r, createdAt, advice, agreed, coachNote, keyframeImage } =
+    params;
   const modelId =
     r.modelVariant === "vitpose"
       ? "onnx-community/vitpose-base-simple"
       : `mediapipe-${r.modelVariant}`;
-  return {
+  const session: Session = {
     id: r.sessionId,
     schemaVersion: 1,
     createdAt,
@@ -70,6 +72,10 @@ export function buildSessionFromResult(params: {
     agreed,
     coachNote,
   };
+  if (keyframeImage) {
+    session.keyframeImage = keyframeImage;
+  }
+  return session;
 }
 
 export async function saveSession(session: Session): Promise<void> {

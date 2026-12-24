@@ -89,6 +89,11 @@ import {
 } from "./offlineStatus";
 import { getAppVersionInfo, initPwaUpdater } from "./pwaUpdate";
 import {
+  buildSessionDetailViewModel,
+  sanitizeCoachNote,
+  updateSessionFeedback,
+} from "./sessionDetail";
+import {
   computeZoomViewRect,
   drawSelectionBox,
   drawSkeletonOverlay,
@@ -103,6 +108,7 @@ import {
 
 type ScreenMode =
   | "list"
+  | "detail"
   | "compare"
   | "setup"
   | "analyzing"
@@ -285,6 +291,87 @@ export function mountStage2App(root: HTMLElement): void {
           </div>
           <p id="json-io-status" class="info-text hidden"></p>
           <div id="session-list" class="turn-list"></div>
+        </div>
+      </section>
+
+      <!-- 0.2 記録の詳細画面（7章） -->
+      <section id="screen-detail" class="hidden">
+        <div class="card">
+          <div class="btn-row" style="margin-bottom: 10px;">
+            <button id="btn-detail-back" type="button">← 一覧に戻る</button>
+          </div>
+          <p id="detail-meta" class="info-text" style="margin-bottom: 0;"></p>
+        </div>
+
+        <div class="advice-hero">
+          <h2 id="detail-advice-headline" class="advice-headline">--</h2>
+          <p id="detail-advice-reason" class="advice-reason"></p>
+          <p id="detail-advice-disclaimer" class="advice-disclaimer hidden"></p>
+          <p id="detail-advice-certainty" class="advice-certainty"></p>
+        </div>
+
+        <div class="card">
+          <h2>最も差が出た場面</h2>
+          <div id="detail-keyframe-wrap" class="hidden">
+            <img id="detail-keyframe-img" class="detail-keyframe-img" alt="最も差が出た場面" />
+          </div>
+          <p id="detail-keyframe-empty" class="info-text hidden">
+            この記録には場面の画像が保存されていません。
+          </p>
+        </div>
+
+        <div class="card">
+          <h2>確認・メモ・AI相談</h2>
+          <div class="field">
+            <label>見た目と合っていますか？</label>
+            <div class="segmented-2">
+              <button id="btn-detail-agree-yes" type="button">合っている</button>
+              <button id="btn-detail-agree-no" type="button">合っていない</button>
+            </div>
+          </div>
+          <div class="field" style="margin-bottom: 8px;">
+            <label for="detail-coach-note">先輩やコーチに言われたこと（改行可・最大2000字）</label>
+            <textarea id="detail-coach-note" class="coach-note" rows="4" maxlength="2000" placeholder="メモを入力（自動保存されます）"></textarea>
+          </div>
+          <p id="detail-save-status" class="info-text" style="margin-top: 4px;"></p>
+          <div class="btn-row" style="margin-top: 8px;">
+            <button id="btn-detail-copy-ai" type="button" class="btn-primary">
+              この滑りを相談（コピー）
+            </button>
+          </div>
+          <p id="detail-copy-status" class="info-text hidden"></p>
+          <textarea id="detail-copy-fallback" class="coach-note hidden" readonly style="margin-top: 6px;"></textarea>
+        </div>
+
+        <div class="card">
+          <h2>左右別の数値</h2>
+          <div id="detail-summary-table" class="table-wrap"></div>
+          <div id="detail-display-only-table" class="table-wrap" style="margin-top: 10px;"></div>
+        </div>
+
+        <div class="card">
+          <h2>ターンの一覧</h2>
+          <div id="detail-turn-list" class="turn-list"></div>
+        </div>
+
+        <div class="card">
+          <h2 id="detail-chart-title">脚の傾きのグラフ</h2>
+          <canvas id="detail-chart" class="metrics-chart"></canvas>
+        </div>
+
+        <div class="card">
+          <div class="btn-row">
+            <button id="btn-detail-delete" type="button" class="btn-danger">
+              この記録を削除する
+            </button>
+          </div>
+          <div id="detail-delete-confirm" class="inline-confirm-box hidden">
+            <p>この記録を削除しますか？元に戻せません。</p>
+            <div class="btn-row">
+              <button id="btn-detail-delete-exec" type="button" class="btn-danger">削除する</button>
+              <button id="btn-detail-delete-cancel" type="button">やめる</button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -725,8 +812,8 @@ export function mountStage2App(root: HTMLElement): void {
                 <button id="btn-agree-no" type="button">合っていない</button>
               </div>
               <div class="field" style="margin-bottom: 8px;">
-                <label for="input-coach-note">先輩やコーチに言われたこと</label>
-                <textarea id="input-coach-note" class="coach-note" placeholder="メモを入力（自動保存されます）"></textarea>
+                <label for="input-coach-note">先輩やコーチに言われたこと（改行可・最大2000字）</label>
+                <textarea id="input-coach-note" class="coach-note" rows="4" maxlength="2000" placeholder="メモを入力（自動保存されます）"></textarea>
               </div>
               <p id="session-save-status" class="info-text" style="margin-top: 4px;"></p>
               <div class="btn-row" style="margin-top: 8px;">
@@ -753,6 +840,7 @@ export function mountStage2App(root: HTMLElement): void {
   const btnNavList = root.querySelector<HTMLButtonElement>("#btn-nav-list")!;
   const btnNavCompare = root.querySelector<HTMLButtonElement>("#btn-nav-compare")!;
   const screenList = root.querySelector<HTMLElement>("#screen-list")!;
+  const screenDetail = root.querySelector<HTMLElement>("#screen-detail")!;
   const screenCompare = root.querySelector<HTMLElement>("#screen-compare")!;
   const selectCompareA = root.querySelector<HTMLSelectElement>("#select-compare-a")!;
   const selectCompareB = root.querySelector<HTMLSelectElement>("#select-compare-b")!;
@@ -768,6 +856,35 @@ export function mountStage2App(root: HTMLElement): void {
   const btnExportJson = root.querySelector<HTMLButtonElement>("#btn-export-json")!;
   const inputImportJson = root.querySelector<HTMLInputElement>("#input-import-json")!;
   const jsonIoStatus = root.querySelector<HTMLElement>("#json-io-status")!;
+  const btnDetailBack = root.querySelector<HTMLButtonElement>("#btn-detail-back")!;
+  const detailMeta = root.querySelector<HTMLElement>("#detail-meta")!;
+  const detailAdviceHeadline = root.querySelector<HTMLElement>("#detail-advice-headline")!;
+  const detailAdviceReason = root.querySelector<HTMLElement>("#detail-advice-reason")!;
+  const detailAdviceDisclaimer = root.querySelector<HTMLElement>("#detail-advice-disclaimer")!;
+  const detailAdviceCertainty = root.querySelector<HTMLElement>("#detail-advice-certainty")!;
+  const detailKeyframeWrap = root.querySelector<HTMLElement>("#detail-keyframe-wrap")!;
+  const detailKeyframeImg = root.querySelector<HTMLImageElement>("#detail-keyframe-img")!;
+  const detailKeyframeEmpty = root.querySelector<HTMLElement>("#detail-keyframe-empty")!;
+  const btnDetailAgreeYes = root.querySelector<HTMLButtonElement>("#btn-detail-agree-yes")!;
+  const btnDetailAgreeNo = root.querySelector<HTMLButtonElement>("#btn-detail-agree-no")!;
+  const detailCoachNote = root.querySelector<HTMLTextAreaElement>("#detail-coach-note")!;
+  const detailSaveStatus = root.querySelector<HTMLElement>("#detail-save-status")!;
+  const btnDetailCopyAi = root.querySelector<HTMLButtonElement>("#btn-detail-copy-ai")!;
+  const detailCopyStatus = root.querySelector<HTMLElement>("#detail-copy-status")!;
+  const detailCopyFallback = root.querySelector<HTMLTextAreaElement>("#detail-copy-fallback")!;
+  const detailSummaryTable = root.querySelector<HTMLElement>("#detail-summary-table")!;
+  const detailDisplayOnlyTable = root.querySelector<HTMLElement>("#detail-display-only-table")!;
+  const detailTurnList = root.querySelector<HTMLElement>("#detail-turn-list")!;
+  const detailChartTitle = root.querySelector<HTMLElement>("#detail-chart-title")!;
+  const detailChartCanvas = root.querySelector<HTMLCanvasElement>("#detail-chart")!;
+  const btnDetailDelete = root.querySelector<HTMLButtonElement>("#btn-detail-delete")!;
+  const detailDeleteConfirm = root.querySelector<HTMLElement>("#detail-delete-confirm")!;
+  const btnDetailDeleteExec = root.querySelector<HTMLButtonElement>("#btn-detail-delete-exec")!;
+  const btnDetailDeleteCancel = root.querySelector<HTMLButtonElement>("#btn-detail-delete-cancel")!;
+
+  const screenListRef = screenList;
+  void screenListRef;
+
   const sessionListEl = root.querySelector<HTMLElement>("#session-list")!;
 
   const adviceHeadline = root.querySelector<HTMLElement>("#advice-headline")!;
@@ -963,6 +1080,10 @@ export function mountStage2App(root: HTMLElement): void {
   let currentCreatedAt = "";
   let currentBaseline: BaselineSummary | null = null;
   let currentSavedSession: Session | null = null;
+  let currentKeyframeImage: string | undefined = undefined;
+  let currentKeyframeTurnKey: string | null = null;
+  let detailSession: Session | null = null;
+  let listScrollY = 0;
   let adviceOpSeq = 0;
 
   async function copyTextWithFallback(
@@ -1113,6 +1234,7 @@ export function mountStage2App(root: HTMLElement): void {
     exitRollPickMode();
     pwaUpdater.setAnalyzing(mode === "analyzing" || mode === "reselect");
     screenList.classList.toggle("hidden", mode !== "list");
+    screenDetail.classList.toggle("hidden", mode !== "detail");
     screenCompare.classList.toggle("hidden", mode !== "compare");
     screenSetup.classList.toggle("hidden", mode !== "setup");
     screenAnalyzing.classList.toggle("hidden", mode !== "analyzing");
@@ -1312,9 +1434,17 @@ export function mountStage2App(root: HTMLElement): void {
             <div style="font-weight: 700; color: #1e3a8a;">${pres.headline}</div>
             <div class="info-text" style="margin: 0;">${s.videoName} ・ 検出率${Math.round(
               s.detectionRate * 100
-            )}%${s.coachNote ? ` ・ メモ: ${s.coachNote.slice(0, 30)}` : ""}</div>
+            )}%${s.coachNote ? ` ・ メモ: ${s.coachNote.replace(/\s+/g, " ").slice(0, 30)}` : ""}</div>
             <div class="turn-item-actions">
-              <button type="button" data-del-session="${s.id}">削除</button>
+              <button type="button" class="btn-primary" data-open-detail="${s.id}">詳しく見る</button>
+              <button type="button" data-ask-del="${s.id}">削除</button>
+            </div>
+            <div class="inline-confirm-box hidden" data-del-box="${s.id}">
+              <p>この記録を削除しますか？元に戻せません。</p>
+              <div class="btn-row">
+                <button type="button" class="btn-danger" data-exec-del="${s.id}">削除する</button>
+                <button type="button" data-cancel-del="${s.id}">やめる</button>
+              </div>
             </div>
           </div>
         `;
@@ -1322,15 +1452,327 @@ export function mountStage2App(root: HTMLElement): void {
       .join("");
   }
 
-  sessionListEl.addEventListener("click", async (e) => {
-    const delBtn = (e.target as HTMLElement).closest<HTMLButtonElement>(
-      "button[data-del-session]"
-    );
-    if (!delBtn) return;
-    const id = delBtn.dataset.delSession;
-    if (!id) return;
+  function renderDetailScreen(session: Session): void {
+    detailSession = session;
+    showScreen("detail");
+    window.scrollTo(0, 0);
+
+    const vm = buildSessionDetailViewModel(session);
+    detailMeta.textContent = `${vm.dateTimeText} ・ ${vm.viewLabel} ・ ${session.videoName} ・ 範囲 ${vm.rangeText} ・ 検出率 ${vm.detectionRateText} ・ ${vm.modelText}`;
+
+    // 保存されたアドバイスをそのまま表示（選び直さない）
+    detailAdviceHeadline.textContent = vm.advicePres.headline;
+    detailAdviceReason.textContent = vm.advicePres.reason;
+    if (vm.advicePres.disclaimer) {
+      detailAdviceDisclaimer.textContent = vm.advicePres.disclaimer;
+      detailAdviceDisclaimer.classList.remove("hidden");
+    } else {
+      detailAdviceDisclaimer.textContent = "";
+      detailAdviceDisclaimer.classList.add("hidden");
+    }
+    detailAdviceCertainty.textContent = vm.advicePres.certainty;
+
+    // 場面の画像
+    if (vm.hasKeyframeImage && session.keyframeImage) {
+      detailKeyframeImg.src = session.keyframeImage;
+      detailKeyframeWrap.classList.remove("hidden");
+      detailKeyframeEmpty.classList.add("hidden");
+    } else {
+      detailKeyframeImg.removeAttribute("src");
+      detailKeyframeWrap.classList.add("hidden");
+      detailKeyframeEmpty.classList.remove("hidden");
+    }
+
+    // 確認・メモ
+    btnDetailAgreeYes.classList.toggle("btn-active", session.agreed === true);
+    btnDetailAgreeNo.classList.toggle("btn-active", session.agreed === false);
+    detailCoachNote.value = session.coachNote ?? "";
+    detailSaveStatus.textContent = "";
+    detailCopyStatus.classList.add("hidden");
+    detailCopyFallback.classList.add("hidden");
+    detailDeleteConfirm.classList.add("hidden");
+
+    // 左右別の数値
+    const isSide = session.view === "side";
+    const sDur = vm.turnDurationSummary;
+    if (isSide) {
+      const sLead = session.summary["inner-lead"];
+      const sKnee = vm.kneeSummary;
+      detailSummaryTable.innerHTML = `
+        <table class="metrics-table">
+          <thead><tr><th>指標</th><th>左ターン</th><th>右ターン</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>① 内足の出方</td>
+              <td class="num">${fmtNum(sLead.left.value, 2)} <small>(${sLead.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sLead.right.value, 2)} <small>(${sLead.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>② 膝の角度（左膝／右膝）</td>
+              <td class="num">${fmtNum(sKnee.left.value, 0, "°")} <small>(${sKnee.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sKnee.right.value, 0, "°")} <small>(${sKnee.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>⑦ ターンの長さ</td>
+              <td class="num">${fmtNum(sDur.left.value, 2, "秒")} <small>(${sDur.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sDur.right.value, 2, "秒")} <small>(${sDur.right.turns}T)</small></td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+      const dOnly = vm.displayOnly;
+      detailDisplayOnlyTable.innerHTML = `
+        <table class="metrics-table">
+          <thead><tr><th>表示だけの指標（5.12）</th><th>左ターン</th><th>右ターン</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>⑧ 腰に対する足のずれ</td>
+              <td class="num">${fmtNum(dOnly.footVsHip.left.value, 2)}</td>
+              <td class="num">${fmtNum(dOnly.footVsHip.right.value, 2)}</td>
+            </tr>
+            <tr>
+              <td>⑨ 左右の膝の差（外膝−内膝）</td>
+              <td class="num">${fmtNum(dOnly.kneeDiff.left.value, 1, "°")}</td>
+              <td class="num">${fmtNum(dOnly.kneeDiff.right.value, 1, "°")}</td>
+            </tr>
+            <tr>
+              <td>⑩ 前後の位置（斜面補正）</td>
+              <td class="num">${fmtNum(dOnly.foreAft.left.value, 2)}</td>
+              <td class="num">${fmtNum(dOnly.foreAft.right.value, 2)}</td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+    } else {
+      const sOuter = session.summary["outer-extend"];
+      const sAng = session.summary.angulation;
+      const sShin = session.summary.shin;
+      detailSummaryTable.innerHTML = `
+        <table class="metrics-table">
+          <thead><tr><th>指標</th><th>左ターン</th><th>右ターン</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>③ 外足の伸び</td>
+              <td class="num">${fmtNum(sOuter.left.value, 2)} <small>(${sOuter.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sOuter.right.value, 2)} <small>(${sOuter.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>④ くの字の角度</td>
+              <td class="num">${fmtNum(sAng.left.value, 1, "°")} <small>(${sAng.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sAng.right.value, 1, "°")} <small>(${sAng.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>⑤ すねの角度差</td>
+              <td class="num">${fmtNum(sShin.left.value, 1, "°")} <small>(${sShin.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sShin.right.value, 1, "°")} <small>(${sShin.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>⑦ ターンの長さ</td>
+              <td class="num">${fmtNum(sDur.left.value, 2, "秒")} <small>(${sDur.left.turns}T)</small></td>
+              <td class="num">${fmtNum(sDur.right.value, 2, "秒")} <small>(${sDur.right.turns}T)</small></td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+      const dOnly = vm.displayOnly;
+      const shoulderEmptyText = vm.hasShoulderTiltData ? "測定不可" : "記録なし";
+      detailDisplayOnlyTable.innerHTML = `
+        <table class="metrics-table">
+          <thead><tr><th>表示だけの指標（5.12）</th><th>左ターン</th><th>右ターン</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>⑫ 肩の傾き（正＝内側が下がる）</td>
+              <td class="num">${fmtSignedDeg(dOnly.shoulderTilt.left.value, shoulderEmptyText)}${
+                vm.hasShoulderTiltData
+                  ? ` <small>(${dOnly.shoulderTilt.left.turns}T)</small>`
+                  : ""
+              }</td>
+              <td class="num">${fmtSignedDeg(dOnly.shoulderTilt.right.value, shoulderEmptyText)}${
+                vm.hasShoulderTiltData
+                  ? ` <small>(${dOnly.shoulderTilt.right.turns}T)</small>`
+                  : ""
+              }</td>
+            </tr>
+            <tr>
+              <td>⑫ 肩の傾き（左右の平均）</td>
+              <td class="num" colspan="2">${fmtSignedDeg(dOnly.shoulderTilt.avg, shoulderEmptyText)}</td>
+            </tr>
+            <tr>
+              <td>⑪ リズムのばらつき（4ターン以上）</td>
+              <td class="num" colspan="2">${fmtNum(dOnly.rhythmCV, 2)}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="info-text" style="margin-top: 6px;">
+          カメラが傾くと左右に逆向きの差が出ます。平均はその影響を受けにくい値です
+        </p>
+      `;
+    }
+
+    // ターンの一覧
+    const turns = Array.isArray(session.turns) ? session.turns : [];
+    if (turns.length === 0) {
+      detailTurnList.innerHTML = `<p class="info-text">ターンがありません。</p>`;
+    } else {
+      const shoulderEmpty = vm.hasShoulderTiltData ? "測定不可" : "記録なし";
+      detailTurnList.innerHTML = turns
+        .map((turn, idx) => {
+          const badgeClass = !turn.measurable
+            ? "turn-badge-muted"
+            : turn.side === "right"
+              ? "turn-badge-right"
+              : "turn-badge-left";
+          const sideText = turn.side === "right" ? "右ターン" : "左ターン";
+          const dur = (turn.durationSec ?? turn.endSec - turn.startSec).toFixed(2);
+          const detail = !turn.measurable
+            ? "測定不可"
+            : isSide
+              ? `①内足:${fmtNum(turn.values["inner-lead"], 2)} ／ ②左膝:${fmtNum(
+                  turn.kneeLeft,
+                  0,
+                  "°"
+                )}・右膝:${fmtNum(turn.kneeRight, 0, "°")}`
+              : `③伸び:${fmtNum(turn.values["outer-extend"], 2)} ／ ④くの字:${fmtNum(
+                  turn.values.angulation,
+                  1,
+                  "°"
+                )} ／ ⑤すね差:${fmtNum(turn.values.shin, 1, "°")} ／ ⑫肩傾き:${fmtSignedDeg(
+                  turn.shoulderTilt,
+                  shoulderEmpty
+                )}`;
+          return `
+            <div class="turn-item">
+              <div class="turn-item-header">
+                <span>
+                  <span class="turn-badge ${badgeClass}">#${idx + 1} ${sideText}</span>
+                  <strong>${turn.startSec.toFixed(2)}〜${turn.endSec.toFixed(2)}秒</strong>
+                  （${dur}秒）
+                </span>
+              </div>
+              <div class="info-text" style="margin: 4px 0 0 0;">${detail}</div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    // 脚の傾き（または足の前後差）グラフ
+    detailChartTitle.textContent = isSide
+      ? "足の前後差のグラフ"
+      : "脚の傾きのグラフ";
+    const frames = Array.isArray(session.frames) ? session.frames : [];
+    drawMetricsChart(detailChartCanvas, {
+      frames,
+      turns,
+      view: session.view,
+      currentTimeSec: frames.length > 0 ? frames[0].t : 0,
+    });
+  }
+
+  async function saveDetailFeedback(patch: {
+    agreed?: boolean | null;
+    coachNote?: string;
+  }): Promise<void> {
+    if (!detailSession) return;
+    const updated = updateSessionFeedback(detailSession, patch);
+    detailSession = updated;
+    btnDetailAgreeYes.classList.toggle("btn-active", updated.agreed === true);
+    btnDetailAgreeNo.classList.toggle("btn-active", updated.agreed === false);
+    if (detailCoachNote.value !== updated.coachNote) {
+      detailCoachNote.value = updated.coachNote;
+    }
+    try {
+      await saveSession(updated);
+      cachedSessions = cachedSessions.map((s) =>
+        s.id === updated.id ? updated : s
+      );
+      detailSaveStatus.textContent = "保存しました。";
+    } catch {
+      detailSaveStatus.textContent = "保存に失敗しました。";
+    }
+  }
+
+  btnDetailBack.addEventListener("click", async () => {
+    const y = listScrollY;
+    await renderSessionListScreen();
+    window.scrollTo(0, y);
+  });
+
+  btnDetailAgreeYes.addEventListener("click", () => {
+    void saveDetailFeedback({ agreed: true });
+  });
+
+  btnDetailAgreeNo.addEventListener("click", () => {
+    void saveDetailFeedback({ agreed: false });
+  });
+
+  detailCoachNote.addEventListener("change", () => {
+    void saveDetailFeedback({ coachNote: detailCoachNote.value });
+  });
+
+  btnDetailCopyAi.addEventListener("click", () => {
+    if (!detailSession) return;
+    const text = buildSingleConsultationText(detailSession, null);
+    void copyTextWithFallback(text, detailCopyStatus, detailCopyFallback);
+  });
+
+  btnDetailDelete.addEventListener("click", () => {
+    detailDeleteConfirm.classList.remove("hidden");
+  });
+
+  btnDetailDeleteCancel.addEventListener("click", () => {
+    detailDeleteConfirm.classList.add("hidden");
+  });
+
+  btnDetailDeleteExec.addEventListener("click", async () => {
+    if (!detailSession) return;
+    const id = detailSession.id;
+    detailSession = null;
     await deleteSessionById(id);
     await renderSessionListScreen();
+  });
+
+  sessionListEl.addEventListener("click", async (e) => {
+    const target = e.target as HTMLElement;
+
+    const openBtn = target.closest<HTMLButtonElement>("button[data-open-detail]");
+    if (openBtn) {
+      const id = openBtn.dataset.openDetail;
+      const found = cachedSessions.find((s) => s.id === id);
+      if (found) {
+        listScrollY = window.scrollY;
+        renderDetailScreen(found);
+      }
+      return;
+    }
+
+    const askBtn = target.closest<HTMLButtonElement>("button[data-ask-del]");
+    if (askBtn) {
+      const id = askBtn.dataset.askDel;
+      const box = sessionListEl.querySelector<HTMLElement>(
+        `[data-del-box="${id}"]`
+      );
+      if (box) box.classList.remove("hidden");
+      return;
+    }
+
+    const cancelBtn = target.closest<HTMLButtonElement>("button[data-cancel-del]");
+    if (cancelBtn) {
+      const id = cancelBtn.dataset.cancelDel;
+      const box = sessionListEl.querySelector<HTMLElement>(
+        `[data-del-box="${id}"]`
+      );
+      if (box) box.classList.add("hidden");
+      return;
+    }
+
+    const execBtn = target.closest<HTMLButtonElement>("button[data-exec-del]");
+    if (execBtn) {
+      const id = execBtn.dataset.execDel;
+      if (!id) return;
+      await deleteSessionById(id);
+      await renderSessionListScreen();
+    }
   });
 
   btnNavList.addEventListener("click", () => {
@@ -1828,6 +2270,106 @@ export function mountStage2App(root: HTMLElement): void {
     void updateAdviceAndSaveSession();
   }
 
+  /**
+   * 最も差が出た場面を1枚、骨格を重ねて選手の周りを切り抜いたJPEG（長い辺640px、画質0.8）にする。
+   * 作れなくても記録の保存は失敗させないため、例外時は undefined を返す。
+   */
+  async function captureKeyframeJpegDataUrl(
+    r: Stage2Result,
+    advice: Advice
+  ): Promise<string | undefined> {
+    try {
+      if (r.smoothedFrames.length === 0 || r.videoWidth <= 0 || r.videoHeight <= 0) {
+        return undefined;
+      }
+      let targetIdx = Math.floor(r.smoothedFrames.length / 2);
+      if (
+        advice.kind === "fix" &&
+        advice.turnIndex >= 0 &&
+        advice.turnIndex < r.turns.length
+      ) {
+        const turn = r.turns[advice.turnIndex];
+        const midT = (turn.startSec + turn.endSec) / 2;
+        let best = 0;
+        let bestDiff = Infinity;
+        for (let i = 0; i < r.smoothedFrames.length; i++) {
+          const d = Math.abs(r.smoothedFrames[i].t - midT);
+          if (d < bestDiff) {
+            bestDiff = d;
+            best = i;
+          }
+        }
+        targetIdx = best;
+      }
+
+      const frame = r.smoothedFrames[targetIdx];
+      if (!frame) return undefined;
+
+      const prevTime = video.currentTime;
+      await seekVideo(video, frame.t);
+
+      const viewRect: Rect = computeZoomViewRect({
+        landmarks: frame.landmarks,
+        cropRect: frame.cropRect,
+        videoWidth: r.videoWidth,
+        videoHeight: r.videoHeight,
+      });
+
+      const longEdge = Math.max(viewRect.width, viewRect.height);
+      const scale = longEdge > 640 ? 640 / longEdge : 1;
+      const outW = Math.max(1, Math.round(viewRect.width * scale));
+      const outH = Math.max(1, Math.round(viewRect.height * scale));
+
+      const off = document.createElement("canvas");
+      off.width = outW;
+      off.height = outH;
+      const ctx = off.getContext("2d");
+      if (!ctx) return undefined;
+
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(
+        video,
+        viewRect.x,
+        viewRect.y,
+        viewRect.width,
+        viewRect.height,
+        0,
+        0,
+        outW,
+        outH
+      );
+
+      if (frame.landmarks) {
+        const mapped = mapLandmarksToView(
+          frame.landmarks,
+          viewRect,
+          outW,
+          outH
+        );
+        drawSkeletonOverlay(ctx, mapped, null, {
+          showCrop: false,
+          showLabels: false,
+          dotSize: "medium",
+          videoWidth: outW,
+          videoHeight: outH,
+        });
+      }
+
+      const dataUrl = off.toDataURL("image/jpeg", 0.8);
+      if (Number.isFinite(prevTime) && Math.abs(prevTime - frame.t) > 0.01) {
+        try {
+          await seekVideo(video, prevTime);
+        } catch {
+          // 元の時刻に戻せなくても問題ない
+        }
+      }
+      return dataUrl.startsWith("data:image/jpeg") ? dataUrl : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function updateAdviceAndSaveSession(): Promise<void> {
     if (!currentResult) return;
     const myOpSeq = ++adviceOpSeq;
@@ -1956,13 +2498,25 @@ export function mountStage2App(root: HTMLElement): void {
       advicePrevProgress.classList.add("hidden");
     }
 
+    // 最も差が出た場面のキーフレームJPEGを1枚生成（失敗しても保存は継続する）
+    const kfKey = `${r.sessionId}:${
+      currentAdvice.kind === "fix" ? currentAdvice.turnIndex : -1
+    }`;
+    if (currentKeyframeTurnKey !== kfKey) {
+      const captured = await captureKeyframeJpegDataUrl(r, currentAdvice);
+      if (myOpSeq !== adviceOpSeq) return;
+      currentKeyframeImage = captured;
+      currentKeyframeTurnKey = kfKey;
+    }
+
     // 8章 Session 形式で IndexedDB に保存（実際に使った r.dtype をそのまま保存）
     const session: Session = buildSessionFromResult({
       result: r,
       createdAt: createdAtSnapshot,
       advice: currentAdvice,
       agreed: agreedSnapshot,
-      coachNote: coachNoteSnapshot,
+      coachNote: sanitizeCoachNote(coachNoteSnapshot),
+      keyframeImage: currentKeyframeImage,
     });
     currentSavedSession = session;
 
@@ -2227,6 +2781,8 @@ export function mountStage2App(root: HTMLElement): void {
     currentCreatedAt = new Date().toISOString();
     currentAgreed = null;
     currentCoachNote = "";
+    currentKeyframeImage = undefined;
+    currentKeyframeTurnKey = null;
     inputCoachNote.value = "";
     btnAgreeYes.classList.remove("btn-active");
     btnAgreeNo.classList.remove("btn-active");
@@ -3422,7 +3978,10 @@ export function mountStage2App(root: HTMLElement): void {
   });
 
   inputCoachNote.addEventListener("change", () => {
-    currentCoachNote = inputCoachNote.value.trim();
+    currentCoachNote = sanitizeCoachNote(inputCoachNote.value);
+    if (inputCoachNote.value !== currentCoachNote) {
+      inputCoachNote.value = currentCoachNote;
+    }
     void updateAdviceAndSaveSession();
   });
 

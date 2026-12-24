@@ -753,6 +753,36 @@ select.focus-select {
   font-size: 0.86rem;
 }
 
+.detail-keyframe-img {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  max-height: 420px;
+  margin: 0 auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #111827;
+}
+
+.inline-confirm-box {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #fca5a5;
+  background: var(--danger-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inline-confirm-box p {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--danger);
+}
+
 .offline-bar {
   display: flex;
   align-items: center;
