@@ -189,6 +189,17 @@ function fmtNum(v: number | null | undefined, digits: number, suffix = ""): stri
   return `${v.toFixed(digits)}${suffix}`;
 }
 
+function fmtSignedDeg(
+  v: number | null | undefined,
+  emptyText = "測定不可"
+): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) {
+    return emptyText;
+  }
+  const sign = v > 0 ? "+" : "";
+  return `${sign}${v.toFixed(1)}°`;
+}
+
 /**
  * 段階2の画面全体（4.1 入力・骨格検出・5章の全指標計算・ターン編集・左右入替・ρ指定）を管理する。
  */
@@ -1773,7 +1784,8 @@ export function mountStage2App(root: HTMLElement): void {
       baseTurns,
       smoothedFrames,
       frameMetrics,
-      currentResult.settings
+      currentResult.settings,
+      rollRefs
     );
     const summary = summarizeTurns(turns);
     const turnDurationSummary = summarizeTurnDurations(turns);
@@ -2188,7 +2200,8 @@ export function mountStage2App(root: HTMLElement): void {
       autoTurns,
       smoothedFrames,
       frameMetrics,
-      activeSettings
+      activeSettings,
+      rollRefs
     );
     const summary = summarizeTurns(turns);
     const turnDurationSummary = summarizeTurnDurations(turns);
@@ -2425,14 +2438,26 @@ export function mountStage2App(root: HTMLElement): void {
     } else {
       resDisplayOnlyTable.innerHTML = `
         <table class="metrics-table">
-          <thead><tr><th>表示だけの指標（5.12）</th><th>値</th></tr></thead>
+          <thead><tr><th>表示だけの指標（5.12）</th><th>左ターン</th><th>右ターン</th></tr></thead>
           <tbody>
             <tr>
+              <td>⑫ 肩の傾き（正＝内側が下がる）</td>
+              <td class="num">${fmtSignedDeg(dOnly.shoulderTilt.left.value)} <small>(${dOnly.shoulderTilt.left.turns}T)</small></td>
+              <td class="num">${fmtSignedDeg(dOnly.shoulderTilt.right.value)} <small>(${dOnly.shoulderTilt.right.turns}T)</small></td>
+            </tr>
+            <tr>
+              <td>⑫ 肩の傾き（左右の平均）</td>
+              <td class="num" colspan="2">${fmtSignedDeg(dOnly.shoulderTilt.avg)}</td>
+            </tr>
+            <tr>
               <td>⑪ リズムのばらつき（4ターン以上）</td>
-              <td class="num">${fmtNum(dOnly.rhythmCV, 2)}</td>
+              <td class="num" colspan="2">${fmtNum(dOnly.rhythmCV, 2)}</td>
             </tr>
           </tbody>
         </table>
+        <p class="info-text" style="margin-top: 6px;">
+          カメラが傾くと左右に逆向きの差が出ます。平均はその影響を受けにくい値です
+        </p>
       `;
       slopePickArea.classList.add("hidden");
     }
@@ -2663,7 +2688,9 @@ export function mountStage2App(root: HTMLElement): void {
             turn.values.angulation,
             1,
             "°"
-          )} ／ ⑤すね差:${fmtNum(turn.values.shin, 1, "°")}`;
+          )} ／ ⑤すね差:${fmtNum(turn.values.shin, 1, "°")} ／ ⑫肩傾き:${fmtSignedDeg(
+            turn.shoulderTilt
+          )}`;
         }
 
         return `

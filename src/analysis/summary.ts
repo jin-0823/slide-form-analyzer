@@ -5,6 +5,7 @@ import type {
   MetricId,
   MetricSummary,
   PoseFrame,
+  RollRef,
   Side,
   Turn,
 } from "../types";
@@ -14,6 +15,8 @@ import {
   calcInnerLead,
   calcKneeDiffDeg,
   calcRhythmCV,
+  calcShoulderTiltDeg,
+  interpolateRollDeg,
 } from "./metrics";
 import { median } from "./smooth";
 
@@ -34,9 +37,11 @@ export function populateTurnValues(
   turns: Turn[],
   smoothedFrames: PoseFrame[],
   frameMetrics: FrameMetrics[],
-  settings: CaptureSettings
+  settings: CaptureSettings,
+  rollRefs: RollRef[] = []
 ): Turn[] {
   const isSide = settings.view === "side";
+  const effectiveRollRefs = settings.capture === "follow" ? [] : rollRefs;
 
   return turns.map((turn) => {
     const durationSec = Math.max(0, turn.endSec - turn.startSec);
@@ -46,6 +51,7 @@ export function populateTurnValues(
     let footVsHip: number | undefined;
     let kneeDiff: number | undefined;
     let foreAft: number | undefined;
+    let shoulderTilt: number | undefined;
 
     if (!turn.measurable) {
       return {
@@ -57,6 +63,7 @@ export function populateTurnValues(
         footVsHip,
         kneeDiff,
         foreAft,
+        shoulderTilt,
       };
     }
 
@@ -119,6 +126,7 @@ export function populateTurnValues(
       const outerVals: number[] = [];
       const angVals: number[] = [];
       const shinVals: number[] = [];
+      const shoulderVals: number[] = [];
 
       for (const pf of smoothedFrames) {
         if (pf.t < midStart - 1e-9 || pf.t > midEnd + 1e-9) continue;
@@ -131,6 +139,9 @@ export function populateTurnValues(
         if (m.outerExtend !== null) outerVals.push(m.outerExtend);
         if (m.angulation !== null) angVals.push(m.angulation);
         if (m.shin !== null) shinVals.push(m.shin);
+        const rollDeg = interpolateRollDeg(pf.t, effectiveRollRefs);
+        const st = calcShoulderTiltDeg(pf.landmarks, turn.side, rollDeg);
+        if (st !== null) shoulderVals.push(st);
       }
 
       if (outerVals.length >= CONFIG.TURN_MIN_VALID_FRAMES) {
@@ -141,6 +152,9 @@ export function populateTurnValues(
       }
       if (shinVals.length >= CONFIG.TURN_MIN_VALID_FRAMES) {
         values["shin"] = median(shinVals) ?? undefined;
+      }
+      if (shoulderVals.length >= CONFIG.TURN_MIN_VALID_FRAMES) {
+        shoulderTilt = median(shoulderVals) ?? undefined;
       }
     }
 
@@ -153,6 +167,7 @@ export function populateTurnValues(
       footVsHip,
       kneeDiff,
       foreAft,
+      shoulderTilt,
     };
   });
 }
@@ -232,13 +247,18 @@ export function summarizeKneeAngles(
 }
 
 /**
- * 5.12 表示だけの指標（⑧⑨⑩⑪）を集計する。
+ * 5.12 表示だけの指標（⑧⑨⑩⑪⑫）を集計する。
  */
 export function summarizeDisplayOnlyMetrics(turns: Turn[]): {
   footVsHip: Record<Side, { value: number | null; turns: number }>;
   kneeDiff: Record<Side, { value: number | null; turns: number }>;
   foreAft: Record<Side, { value: number | null; turns: number }>;
   rhythmCV: number | null;
+  shoulderTilt: {
+    left: { value: number | null; turns: number };
+    right: { value: number | null; turns: number };
+    avg: number | null;
+  };
 } {
   const aggSide = (getter: (t: Turn) => number | undefined) => {
     const left: number[] = [];
@@ -261,11 +281,21 @@ export function summarizeDisplayOnlyMetrics(turns: Turn[]): {
     .map((t) => t.durationSec ?? t.endSec - t.startSec)
     .filter((d) => d > 0);
 
+  const shoulderSides = aggSide((t) => t.shoulderTilt);
+  const shoulderAvg =
+    shoulderSides.left.value !== null && shoulderSides.right.value !== null
+      ? (shoulderSides.left.value + shoulderSides.right.value) / 2
+      : null;
+
   return {
     footVsHip: aggSide((t) => t.footVsHip),
     kneeDiff: aggSide((t) => t.kneeDiff),
     foreAft: aggSide((t) => t.foreAft),
     rhythmCV: calcRhythmCV(durations),
+    shoulderTilt: {
+      ...shoulderSides,
+      avg: shoulderAvg,
+    },
   };
 }
 

@@ -364,6 +364,42 @@ export function calcRhythmCV(turnDurations: number[]): number | null {
 }
 
 /**
+ * 5.12 ⑫ 肩の傾き（正面・後ろ・表示のみ）
+ * 内側の肩 = 左ターンなら左肩、右ターンなら右肩。
+ * 肩の傾き = atan2(内側の肩y - 外側の肩y, |内側の肩x - 外側の肩x|)（度。画像のyは下向き）
+ * 正なら内側（山側）の肩が下がっている。0に近いほど水平。
+ * 肩の横の間隔が胴の長さの 0.25 倍未満のコマは null。
+ * カメラの傾き ρ が指定されていれば、画像の向きに合わせて補正する。
+ */
+export function calcShoulderTiltDeg(
+  landmarks: BodyLandmarks,
+  turnSide: Side,
+  rollDeg = 0
+): number | null {
+  const { leftShoulder, rightShoulder, leftHip, rightHip } = landmarks;
+  if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) {
+    return null;
+  }
+  const shoulderMid = midpoint2D(leftShoulder, rightShoulder);
+  const hipMid = midpoint2D(leftHip, rightHip);
+  const torsoLength = dist2D(shoulderMid, hipMid);
+  if (torsoLength <= 0) return null;
+
+  const inner = turnSide === "left" ? leftShoulder : rightShoulder;
+  const outer = turnSide === "left" ? rightShoulder : leftShoulder;
+  const dxAbs = Math.abs(inner.x - outer.x);
+  if (dxAbs < torsoLength * CONFIG.SHOULDER_TILT_MIN_WIDTH_RATIO) {
+    return null;
+  }
+
+  const rawDeg = Math.atan2(inner.y - outer.y, dxAbs) * RAD_TO_DEG;
+  // 画像が時計回りに +ρ 傾くと、画面の右側にある点ほど下に下がる（+y）。
+  // 内側の肩が画面の右側にあれば rawDeg は +ρ 増え、左側にあれば -ρ 増えるため、それを差し引く。
+  const xSign = inner.x >= outer.x ? 1 : -1;
+  return rawDeg - xSign * rollDeg;
+}
+
+/**
  * 5章の全指標をフレームごとに計算する。
  */
 export function computeAllFrameMetrics(
@@ -391,6 +427,7 @@ export function computeAllFrameMetrics(
       outerExtend: null,
       angulation: null,
       shin: null,
+      shoulderTilt: null,
     };
 
     if (!lm) return base;
@@ -473,6 +510,7 @@ export function computeAllFrameMetrics(
       base.outerExtend = fb.outerExtend;
       base.angulation = fb.angulation;
       base.shin = fb.shin;
+      base.shoulderTilt = calcShoulderTiltDeg(lm, inferredSide, rollDeg);
     }
 
     return base;

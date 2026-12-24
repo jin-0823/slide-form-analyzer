@@ -64,6 +64,8 @@ export const CONFIG = {
   // 5.3 真横の条件
   /** 【仮】真横に近いコマとみなす |左肩x - 右肩x| / 胴の長さ の上限 */
   SIDE_VIEW_SHOULDER_TORSO_RATIO_MAX: 0.25,
+  /** 【仮】5.12 ⑫ 肩の傾きで、肩の横間隔が胴の長さのこの倍率未満のコマは null */
+  SHOULDER_TILT_MIN_WIDTH_RATIO: 0.25,
   /** L(t) の中央値を取る前後ウィンドウ（秒） */
   LEG_LENGTH_WINDOW_SEC: 0.5,
 

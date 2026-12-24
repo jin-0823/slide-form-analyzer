@@ -12,6 +12,7 @@ import {
   calcOuterExtend,
   calcRhythmCV,
   calcShinAngleDiffDeg,
+  calcShoulderTiltDeg,
   tiltDeg,
 } from "../src/analysis/metrics";
 import {
@@ -311,5 +312,83 @@ describe("データの整理・ターン集計・左右入替の補助テスト"
     expect(summary["inner-lead"].right.turns).toBe(1);
     expect(summary["inner-lead"].left.value).toBeCloseTo(-0.2, 4);
     expect(summary["inner-lead"].left.turns).toBe(1);
+  });
+
+  it("5.12 ⑫ 左ターンで左肩が10度下がっていれば +10度、右ターンで左肩が10度下がっていれば -10度", () => {
+    const dx = 100;
+    const dy = dx * Math.tan((10 * Math.PI) / 180);
+    const lm: BodyLandmarks = {
+      leftShoulder: { x: 200, y: 100 + dy, visibility: 0.99 },
+      rightShoulder: { x: 200 + dx, y: 100, visibility: 0.99 },
+      leftHip: { x: 220, y: 260, visibility: 0.99 },
+      rightHip: { x: 280, y: 260, visibility: 0.99 },
+      leftKnee: null,
+      rightKnee: null,
+      leftAnkle: null,
+      rightAnkle: null,
+    };
+
+    const leftTurnTilt = calcShoulderTiltDeg(lm, "left");
+    const rightTurnTilt = calcShoulderTiltDeg(lm, "right");
+    expect(leftTurnTilt).not.toBeNull();
+    expect(rightTurnTilt).not.toBeNull();
+    expect(leftTurnTilt!).toBeCloseTo(10, 4);
+    expect(rightTurnTilt!).toBeCloseTo(-10, 4);
+
+    // 肩幅が胴の長さの0.25倍未満なら null
+    const narrowLm: BodyLandmarks = {
+      ...lm,
+      leftShoulder: { x: 245, y: 100, visibility: 0.99 },
+      rightShoulder: { x: 255, y: 100, visibility: 0.99 },
+    };
+    expect(calcShoulderTiltDeg(narrowLm, "left")).toBeNull();
+  });
+
+  it("5.12 ⑫ 画面全体を5度傾けても、左右の平均はほぼ変わらない", () => {
+    const makePose = (leftShoulderLowerDeg: number): BodyLandmarks => {
+      const halfW = 50;
+      const dy = halfW * Math.tan((leftShoulderLowerDeg * Math.PI) / 180);
+      return {
+        leftShoulder: { x: 300 - halfW, y: 120 + dy, visibility: 0.99 },
+        rightShoulder: { x: 300 + halfW, y: 120 - dy, visibility: 0.99 },
+        leftHip: { x: 270, y: 280, visibility: 0.99 },
+        rightHip: { x: 330, y: 280, visibility: 0.99 },
+        leftKnee: null,
+        rightKnee: null,
+        leftAnkle: null,
+        rightAnkle: null,
+      };
+    };
+
+    const center = { x: 300, y: 200 };
+    const leftPose = makePose(8);
+    const rightPose = makePose(-4);
+
+    const left0 = calcShoulderTiltDeg(leftPose, "left")!;
+    const right0 = calcShoulderTiltDeg(rightPose, "right")!;
+    const avg0 = (left0 + right0) / 2;
+
+    const left5 = calcShoulderTiltDeg(rotateBody(leftPose, center, 5), "left")!;
+    const right5 = calcShoulderTiltDeg(
+      rotateBody(rightPose, center, 5),
+      "right"
+    )!;
+    const avg5 = (left5 + right5) / 2;
+
+    expect(Math.abs(avg5 - avg0)).toBeLessThan(0.1);
+
+    // ρ = +5度を指定した場合は左右それぞれの値も元に戻る
+    const left5Corr = calcShoulderTiltDeg(
+      rotateBody(leftPose, center, 5),
+      "left",
+      5
+    )!;
+    const right5Corr = calcShoulderTiltDeg(
+      rotateBody(rightPose, center, 5),
+      "right",
+      5
+    )!;
+    expect(left5Corr).toBeCloseTo(left0, 2);
+    expect(right5Corr).toBeCloseTo(right0, 2);
   });
 });

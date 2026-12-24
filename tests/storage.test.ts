@@ -88,6 +88,10 @@ describe("8章 全記録のJSON書き出し・読み込み（既存を残し重�
         kneeDiff: emptySide,
         foreAft: emptySide,
         rhythmCV: null,
+        shoulderTilt: {
+          ...emptySide,
+          avg: null,
+        },
       },
       detectionRate: 0.95,
       elapsedMs: 1000,

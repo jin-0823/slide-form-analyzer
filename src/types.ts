@@ -81,6 +81,8 @@ export interface FrameMetrics {
   angulation: number | null;
   /** ⑤ すねの角度差（度） */
   shin: number | null;
+  /** ⑫ 肩の傾き（度・正面・後ろのみ。正なら内側の肩が下がっている） */
+  shoulderTilt?: number | null;
   /** 真横撮影で 5.3 の条件（|左肩x-右肩x|/胴の長さ <= 0.25）を満たしているか */
   isSideAligned?: boolean;
 }
@@ -107,6 +109,8 @@ export interface Turn {
   kneeDiff?: number;
   /** ⑩ 前後の位置（真横・表示のみ） */
   foreAft?: number;
+  /** ⑫ 肩の傾き（正面・後ろ・表示のみ。度。正なら内側の肩が下がっている） */
+  shoulderTilt?: number;
 }
 
 /** 8章: カメラの傾き ρ の基準点 */
@@ -225,6 +229,12 @@ export interface Stage2Result {
     foreAft: Record<Side, { value: number | null; turns: number }>;
     /** ⑪ リズムのばらつき（正面・後ろ、4ターン以上のみ） */
     rhythmCV: number | null;
+    /** ⑫ 肩の傾き（正面・後ろ・表示のみ。左・右・左右平均） */
+    shoulderTilt: {
+      left: { value: number | null; turns: number };
+      right: { value: number | null; turns: number };
+      avg: number | null;
+    };
   };
   /** 必要な8部位がそろったコマ数 / 分析したコマ数（0〜1）。5.3の条件で除いたコマは失敗に数えない */
   detectionRate: number;
