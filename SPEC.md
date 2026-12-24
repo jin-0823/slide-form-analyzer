@@ -55,6 +55,8 @@
 - `crypto.randomUUID()` やPWAはHTTPSでしか動かない。スマホでの確認は、公開したページで行う。
 - モデルはすべて**端末の中で動かす**。Hugging Faceの推論サービス、Spaces、Jobsは呼び出さない。
 - **PC・スマホ共通で、既定の型は `q4f16`（約50MB）を使う**（`src/config.ts` の `VITPOSE_DTYPE` で1か所に定義。確認用に詳しい設定から `fp32` へ切替可能）。WebGPU の `shader-f16` が使えない端末では WASM で `q4f16` を試し、それも失敗したときは別モデルへ黙って切り替えず、失敗理由と端末情報（WebGPU・`shader-f16` の有無）を表示する。
+- 一部の端末（Pixel 10 Pro の PowerVR 等）で推論が極端に遅くなるケースを調べられるよう、**「この端末の速さを測る」画面**を用意する。動画の1コマで `vitpose-base-simple`（q4f16/WebGPU・fp32/WebGPU・int8/WASM）、`vitpose-plus-small-ONNX`（fp32/WebGPU・int8/WASM、`dataset_index = 0`（MS COCO））、MediaPipe Heavy の容量・読み込み時間・1回目・2〜4回目平均・8点座標・エラーを60秒上限で計測し、端末情報（WebGPU・shader-f16・GPU名・CPUスレッド数・crossOriginIsolated）とあわせてコピーできるようにする。
+- 通常の分析でも、最初の3コマの平均が3秒を超えたら「約○分かかります」と出し、続けるか中止するか選べるようにする。
 - 公開リポジトリに**動画や計測結果を入れない**。`.gitignore` に `*.mp4`、`*.mov`、`samples/` に加え、サイズの大きい `public/wasm/`、`public/models/` を加え、GitHub Actions のビルド時に取得する。
 
 ## 3. ファイル構成

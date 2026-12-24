@@ -38,8 +38,10 @@ import { detectTurns } from "../analysis/turns";
 import { CONFIG } from "../config";
 import {
   computeNextCropState,
+  computeScaledSize,
   countDetectedJoints,
   detectInitialOrReselectFrame,
+  drawPaddedCropToCanvas,
   expandCropAroundCenter,
   expandInitialRect,
   getHipCenter,
@@ -84,6 +86,16 @@ import { buildFrameTimestamps, seekVideo } from "../video/frames";
 import { toLocalYmd } from "../utils/date";
 import { drawMetricsChart } from "./chart";
 import {
+  BENCHMARK_ITEMS,
+  calcTotalEstimatedMb,
+  collectDeviceBenchInfo,
+  evaluateSlowAnalysisWarning,
+  formatBenchmarkCopyText,
+  runSingleBenchmarkItem,
+  type BenchmarkRowResult,
+  type DeviceBenchInfo,
+} from "./benchmark";
+import {
   checkOfflineReadiness,
   deleteUnusedModelCaches,
 } from "./offlineStatus";
@@ -110,6 +122,7 @@ type ScreenMode =
   | "list"
   | "detail"
   | "compare"
+  | "benchmark"
   | "setup"
   | "analyzing"
   | "reselect"
@@ -223,6 +236,9 @@ export function mountStage2App(root: HTMLElement): void {
         </button>
         <button id="btn-nav-compare" type="button" style="min-height: 36px; padding: 4px 10px; font-size: 0.85rem;">
           比較
+        </button>
+        <button id="btn-nav-benchmark" type="button" style="min-height: 36px; padding: 4px 10px; font-size: 0.85rem;">
+          速さ測定
         </button>
         <span class="stage-badge">段階4：仕上げ</span>
       </div>
@@ -392,6 +408,54 @@ export function mountStage2App(root: HTMLElement): void {
         </div>
       </section>
 
+      <!-- 0.6 この端末の速さを測る画面 -->
+      <section id="screen-benchmark" class="hidden">
+        <div class="card">
+          <h2>この端末の速さを測る（1コマ・60秒上限）</h2>
+          <p class="info-text">
+            動画の1コマを使って、各モデルの読み込み時間・推論速度・8点の座標を1つずつ測ります。分析の既定モデルは変わりません。
+          </p>
+          <div id="bench-device-info" class="info-text" style="background: #f8fafc; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);">
+            端末情報を確認しています…
+          </div>
+
+          <div class="field" style="margin-top: 10px;">
+            <label>テストに使う動画</label>
+            <p id="bench-video-status" class="info-text" style="margin: 2px 0 6px 0;"></p>
+            <div class="btn-row">
+              <label class="file-label" for="bench-video-input" style="min-height: 40px; padding: 6px 12px; font-size: 0.88rem;">
+                動画を選ぶ（未選択時・変更時）
+              </label>
+              <input id="bench-video-input" class="file-input-hidden" type="file" accept="video/*" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>測る項目を選ぶ</label>
+            <div id="bench-item-list" style="display: flex; flex-direction: column; gap: 6px;">
+              ${BENCHMARK_ITEMS.map(
+                (item) => `
+                <label style="display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer;">
+                  <input type="checkbox" class="bench-item-check" value="${item.id}" checked style="width: 18px; height: 18px; flex: 0 0 auto;" />
+                  <span>${item.label}（約${item.estimatedMb}MB）</span>
+                </label>`
+              ).join("")}
+            </div>
+            <p id="bench-total-size" class="info-text" style="font-weight: 700; margin-top: 8px;"></p>
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-bench-run" type="button" class="btn-primary">測定を開始する</button>
+            <button id="btn-bench-stop" type="button" class="btn-danger hidden">中止する</button>
+            <button id="btn-bench-copy" type="button" disabled>結果をコピー</button>
+          </div>
+          <p id="bench-status" class="info-text" style="margin-top: 8px;"></p>
+          <p id="bench-copy-status" class="info-text hidden"></p>
+          <textarea id="bench-copy-fallback" class="coach-note hidden" readonly style="margin-top: 6px;"></textarea>
+          <div id="bench-results-wrap" class="table-wrap" style="margin-top: 10px;"></div>
+        </div>
+      </section>
+
       <!-- 1. 設定画面 -->
       <section id="screen-setup">
         <div class="layout-split">
@@ -528,6 +592,13 @@ export function mountStage2App(root: HTMLElement): void {
           <p id="analyze-status" class="info-text">モデルを読み込んでいます…</p>
           <div class="progress-track">
             <div id="analyze-progress-fill" class="progress-fill"></div>
+          </div>
+          <div id="analyze-slow-warn" class="warn-box hidden" style="margin-top: 10px;">
+            <p id="analyze-slow-text" style="margin: 0 0 8px 0; font-weight: 700;"></p>
+            <div class="btn-row">
+              <button id="btn-slow-continue" type="button" class="btn-primary">続ける</button>
+              <button id="btn-slow-cancel" type="button" class="btn-danger">中止する</button>
+            </div>
           </div>
           <div class="stage-canvas-wrap" style="margin: 10px 0;">
             <canvas id="analyze-canvas"></canvas>
@@ -839,9 +910,11 @@ export function mountStage2App(root: HTMLElement): void {
   const btnCleanupUnusedModels = root.querySelector<HTMLButtonElement>("#btn-cleanup-unused-models")!;
   const btnNavList = root.querySelector<HTMLButtonElement>("#btn-nav-list")!;
   const btnNavCompare = root.querySelector<HTMLButtonElement>("#btn-nav-compare")!;
+  const btnNavBenchmark = root.querySelector<HTMLButtonElement>("#btn-nav-benchmark")!;
   const screenList = root.querySelector<HTMLElement>("#screen-list")!;
   const screenDetail = root.querySelector<HTMLElement>("#screen-detail")!;
   const screenCompare = root.querySelector<HTMLElement>("#screen-compare")!;
+  const screenBenchmark = root.querySelector<HTMLElement>("#screen-benchmark")!;
   const selectCompareA = root.querySelector<HTMLSelectElement>("#select-compare-a")!;
   const selectCompareB = root.querySelector<HTMLSelectElement>("#select-compare-b")!;
   const compareNote = root.querySelector<HTMLElement>("#compare-note")!;
@@ -947,8 +1020,27 @@ export function mountStage2App(root: HTMLElement): void {
 
   const analyzeStatus = root.querySelector<HTMLElement>("#analyze-status")!;
   const analyzeProgressFill = root.querySelector<HTMLElement>("#analyze-progress-fill")!;
+  const analyzeSlowWarn = root.querySelector<HTMLElement>("#analyze-slow-warn")!;
+  const analyzeSlowText = root.querySelector<HTMLElement>("#analyze-slow-text")!;
+  const btnSlowContinue = root.querySelector<HTMLButtonElement>("#btn-slow-continue")!;
+  const btnSlowCancel = root.querySelector<HTMLButtonElement>("#btn-slow-cancel")!;
   const analyzeCanvas = root.querySelector<HTMLCanvasElement>("#analyze-canvas")!;
   const btnCancelAnalysis = root.querySelector<HTMLButtonElement>("#btn-cancel-analysis")!;
+
+  const benchDeviceInfoEl = root.querySelector<HTMLElement>("#bench-device-info")!;
+  const benchVideoStatus = root.querySelector<HTMLElement>("#bench-video-status")!;
+  const benchVideoInput = root.querySelector<HTMLInputElement>("#bench-video-input")!;
+  const benchItemChecks = Array.from(
+    root.querySelectorAll<HTMLInputElement>(".bench-item-check")
+  );
+  const benchTotalSizeEl = root.querySelector<HTMLElement>("#bench-total-size")!;
+  const btnBenchRun = root.querySelector<HTMLButtonElement>("#btn-bench-run")!;
+  const btnBenchStop = root.querySelector<HTMLButtonElement>("#btn-bench-stop")!;
+  const btnBenchCopy = root.querySelector<HTMLButtonElement>("#btn-bench-copy")!;
+  const benchStatusEl = root.querySelector<HTMLElement>("#bench-status")!;
+  const benchCopyStatus = root.querySelector<HTMLElement>("#bench-copy-status")!;
+  const benchCopyFallback = root.querySelector<HTMLTextAreaElement>("#bench-copy-fallback")!;
+  const benchResultsWrap = root.querySelector<HTMLElement>("#bench-results-wrap")!;
 
   const reselectMessage = root.querySelector<HTMLElement>("#reselect-message")!;
   const reselectCanvas = root.querySelector<HTMLCanvasElement>("#reselect-canvas")!;
@@ -1236,6 +1328,7 @@ export function mountStage2App(root: HTMLElement): void {
     screenList.classList.toggle("hidden", mode !== "list");
     screenDetail.classList.toggle("hidden", mode !== "detail");
     screenCompare.classList.toggle("hidden", mode !== "compare");
+    screenBenchmark.classList.toggle("hidden", mode !== "benchmark");
     screenSetup.classList.toggle("hidden", mode !== "setup");
     screenAnalyzing.classList.toggle("hidden", mode !== "analyzing");
     screenReselect.classList.toggle("hidden", mode !== "reselect");
@@ -1364,6 +1457,193 @@ export function mountStage2App(root: HTMLElement): void {
   selectCompareB.addEventListener("change", renderCompareTable);
   btnNavCompare.addEventListener("click", () => {
     void renderCompareScreen();
+  });
+
+  // ── この端末の速さを測る画面 ──────────────────────────────────
+  let benchDeviceInfo: DeviceBenchInfo | null = null;
+  let benchRows: BenchmarkRowResult[] = [];
+  let benchCancelRequested = false;
+
+  function updateBenchSelectedTotal(): void {
+    const selectedIds = benchItemChecks
+      .filter((cb) => cb.checked)
+      .map((cb) => cb.value);
+    const totalMb = calcTotalEstimatedMb(selectedIds);
+    benchTotalSizeEl.textContent = `選択中の合計容量：約 ${totalMb} MB（初回ダウンロード時）`;
+    btnBenchRun.disabled = selectedIds.length === 0 || videoDuration <= 0;
+  }
+
+  function updateBenchVideoStatus(): void {
+    if (videoDuration > 0 && videoName) {
+      benchVideoStatus.textContent = `使用中の動画：${videoName}（${videoWidth}×${videoHeight}）`;
+    } else {
+      benchVideoStatus.textContent =
+        "動画が未選択です。下のボタンまたは設定画面から動画を選んでください。";
+    }
+    updateBenchSelectedTotal();
+  }
+
+  function renderBenchResultsTable(): void {
+    if (benchRows.length === 0) {
+      benchResultsWrap.innerHTML = "";
+      btnBenchCopy.disabled = true;
+      return;
+    }
+    const fmtMsCell = (ms: number | null) => {
+      if (ms === null || !Number.isFinite(ms)) return "-";
+      return ms >= 1000 ? `${(ms / 1000).toFixed(2)}秒` : `${Math.round(ms)}ms`;
+    };
+    benchResultsWrap.innerHTML = `
+      <table class="metrics-table">
+        <thead>
+          <tr>
+            <th>モデル / 実行</th>
+            <th>容量</th>
+            <th>読み込み</th>
+            <th>1回目</th>
+            <th>2〜4回目平均</th>
+            <th>8点の座標</th>
+            <th>エラー</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${benchRows
+            .map(
+              (r) => `
+            <tr>
+              <td>${r.label}</td>
+              <td class="num">約${r.estimatedMb}MB</td>
+              <td class="num">${fmtMsCell(r.loadMs)}</td>
+              <td class="num">${fmtMsCell(r.firstRunMs)}</td>
+              <td class="num">${fmtMsCell(r.avg2to4Ms)}</td>
+              <td style="font-size: 0.74rem; white-space: normal; min-width: 180px;">${r.coordsText}</td>
+              <td style="font-size: 0.78rem; color: var(--danger); white-space: normal;">${r.error ?? "-"}</td>
+            </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    `;
+    btnBenchCopy.disabled = false;
+  }
+
+  async function openBenchmarkScreen(): Promise<void> {
+    showScreen("benchmark");
+    updateBenchVideoStatus();
+    if (!benchDeviceInfo) {
+      benchDeviceInfo = await collectDeviceBenchInfo();
+    }
+    benchDeviceInfoEl.innerHTML =
+      `<strong>端末情報：</strong>` +
+      `WebGPU=${benchDeviceInfo.hasWebGpu ? "あり" : "なし"} ／ ` +
+      `shader-f16=${benchDeviceInfo.hasShaderF16 ? "あり" : "なし"} ／ ` +
+      `GPU=${benchDeviceInfo.gpuName} ／ ` +
+      `CPUスレッド数=${benchDeviceInfo.cpuThreads ?? "不明"} ／ ` +
+      `crossOriginIsolated=${benchDeviceInfo.crossOriginIsolated}`;
+  }
+
+  for (const cb of benchItemChecks) {
+    cb.addEventListener("change", updateBenchSelectedTotal);
+  }
+
+  benchVideoInput.addEventListener("change", () => {
+    const file = benchVideoInput.files?.[0];
+    if (!file) return;
+    // 設定画面と同じ動画読み込み処理を利用し、読み込み後にベンチマーク画面のステータスを更新
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event("change"));
+    setTimeout(updateBenchVideoStatus, 400);
+  });
+
+  btnNavBenchmark.addEventListener("click", () => {
+    void openBenchmarkScreen();
+  });
+
+  btnBenchStop.addEventListener("click", () => {
+    benchCancelRequested = true;
+    benchStatusEl.textContent = "現在の項目の完了を待って中止します…";
+  });
+
+  btnBenchRun.addEventListener("click", async () => {
+    if (videoDuration <= 0) return;
+    const selectedIds = new Set(
+      benchItemChecks.filter((cb) => cb.checked).map((cb) => cb.value)
+    );
+    const items = BENCHMARK_ITEMS.filter((i) => selectedIds.has(i.id));
+    if (items.length === 0) return;
+
+    if (!benchDeviceInfo) {
+      benchDeviceInfo = await collectDeviceBenchInfo();
+    }
+
+    benchCancelRequested = false;
+    benchRows = [];
+    renderBenchResultsTable();
+    btnBenchRun.disabled = true;
+    btnBenchStop.classList.remove("hidden");
+    benchCopyStatus.classList.add("hidden");
+    benchCopyFallback.classList.add("hidden");
+
+    try {
+      const sampleTime = Math.min(videoDuration, Math.max(0, startSec));
+      await seekVideo(video, sampleTime);
+
+      const cropRect: Rect = initialBox
+        ? expandInitialRect(initialBox, videoWidth, videoHeight)
+        : { x: 0, y: 0, width: videoWidth, height: videoHeight };
+      const scaled = computeScaledSize(
+        cropRect.width,
+        cropRect.height,
+        CONFIG.CROP_MAX_EDGE_PX
+      );
+      const cropCanvas = document.createElement("canvas");
+      cropCanvas.width = scaled.width;
+      cropCanvas.height = scaled.height;
+      const cropCtx = cropCanvas.getContext("2d")!;
+      drawPaddedCropToCanvas(
+        cropCtx,
+        video,
+        cropRect,
+        scaled.width,
+        scaled.height
+      );
+
+      for (let i = 0; i < items.length; i++) {
+        if (benchCancelRequested) break;
+        const item = items[i];
+        const row = await runSingleBenchmarkItem({
+          item,
+          cropCanvas,
+          cropRect,
+          deviceInfo: benchDeviceInfo,
+          timeoutMs: 60_000,
+          onStatus: (msg) => {
+            benchStatusEl.textContent = `[${i + 1}/${items.length}] ${msg}`;
+          },
+        });
+        benchRows.push(row);
+        renderBenchResultsTable();
+      }
+
+      benchStatusEl.textContent = benchCancelRequested
+        ? "測定を中止しました。"
+        : "測定が完了しました。";
+    } catch (err) {
+      benchStatusEl.textContent = `測定中にエラーが発生しました: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+    } finally {
+      btnBenchStop.classList.add("hidden");
+      updateBenchSelectedTotal();
+    }
+  });
+
+  btnBenchCopy.addEventListener("click", () => {
+    if (!benchDeviceInfo || benchRows.length === 0) return;
+    const text = formatBenchmarkCopyText(benchDeviceInfo, benchRows);
+    void copyTextWithFallback(text, benchCopyStatus, benchCopyFallback);
   });
 
   async function renderSessionListScreen(): Promise<void> {
@@ -2043,6 +2323,7 @@ export function mountStage2App(root: HTMLElement): void {
       await seekVideo(video, startSec);
       drawSetupFrame();
       updateStartButton();
+      updateBenchVideoStatus();
     } catch {
       videoDuration = 0;
       videoWidth = 0;
@@ -2540,6 +2821,7 @@ export function mountStage2App(root: HTMLElement): void {
     };
 
     showScreen("analyzing");
+    analyzeSlowWarn.classList.add("hidden");
     analyzeProgressFill.style.width = "0%";
     analyzeStatus.textContent = "骨格検出モデルを読み込んでいます…";
 
@@ -2579,6 +2861,7 @@ export function mountStage2App(root: HTMLElement): void {
     const analyzeCtx = analyzeCanvas.getContext("2d")!;
 
     const startTimeMs = performance.now();
+    const first3FrameDurationsMs: number[] = [];
 
     for (let i = 0; i < timestamps.length; i++) {
       if (signal.aborted) {
@@ -2586,6 +2869,7 @@ export function mountStage2App(root: HTMLElement): void {
         break;
       }
 
+      const frameStartMs = performance.now();
       const t = timestamps[i];
       try {
         await seekVideo(video, t, signal);
@@ -2728,6 +3012,48 @@ export function mountStage2App(root: HTMLElement): void {
         videoWidth,
         videoHeight,
       });
+
+      // 最初の3コマの平均が3秒を超えたら「約○分かかります」と出し、続けるか中止するか選ばせる
+      if (i < 3) {
+        first3FrameDurationsMs.push(performance.now() - frameStartMs);
+        if (i === 2 && timestamps.length > 3) {
+          const slowCheck = evaluateSlowAnalysisWarning(
+            first3FrameDurationsMs,
+            timestamps.length
+          );
+          if (slowCheck.shouldWarn) {
+            analyzeSlowText.textContent = `1コマ平均 ${slowCheck.avgSec.toFixed(
+              1
+            )}秒かかっています。残りを含めて約${
+              slowCheck.estimatedMinutes
+            }分かかります。続けますか？`;
+            analyzeSlowWarn.classList.remove("hidden");
+            const shouldContinue = await new Promise<boolean>((resolve) => {
+              const cleanup = () => {
+                btnSlowContinue.removeEventListener("click", onCont);
+                btnSlowCancel.removeEventListener("click", onStop);
+                signal.removeEventListener("abort", onStop);
+                analyzeSlowWarn.classList.add("hidden");
+              };
+              const onCont = () => {
+                cleanup();
+                resolve(true);
+              };
+              const onStop = () => {
+                cleanup();
+                resolve(false);
+              };
+              btnSlowContinue.addEventListener("click", onCont);
+              btnSlowCancel.addEventListener("click", onStop);
+              signal.addEventListener("abort", onStop);
+            });
+            if (!shouldContinue) {
+              cancelled = true;
+              break;
+            }
+          }
+        }
+      }
 
       await new Promise((r) => setTimeout(r, 0));
     }
