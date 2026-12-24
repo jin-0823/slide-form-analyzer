@@ -231,7 +231,8 @@ export class VitPoseDetector {
   async detectCanvas(
     canvas: HTMLCanvasElement,
     crop: Rect,
-    strangerCtx?: StrangerCheckContext | null
+    strangerCtx?: StrangerCheckContext | null,
+    skipStrangerCheck = false
   ): Promise<{
     landmarks: BodyLandmarks | null;
     hasAllRequiredJoints: boolean;
@@ -283,13 +284,21 @@ export class VitPoseDetector {
     }
 
     // 4.3 (6) 位置だけで別人と決めず、胴の長さ比・ずれ上限・姿勢差で判定する
-    const stranger = evaluateStrangerCheck(crop, body, strangerCtx);
-    if (stranger.isStranger) {
+    if (!skipStrangerCheck) {
+      const stranger = evaluateStrangerCheck(crop, body, strangerCtx);
+      if (stranger.isStranger) {
+        return {
+          landmarks: null,
+          hasAllRequiredJoints: false,
+          rawScores,
+          rejectReason: "hipDrift",
+        };
+      }
       return {
-        landmarks: null,
-        hasAllRequiredJoints: false,
+        landmarks: body,
+        hasAllRequiredJoints: hasAllRequiredJoints(body),
         rawScores,
-        rejectReason: "hipDrift",
+        keptAsShake: stranger.keptAsShake,
       };
     }
 
@@ -297,7 +306,6 @@ export class VitPoseDetector {
       landmarks: body,
       hasAllRequiredJoints: hasAllRequiredJoints(body),
       rawScores,
-      keptAsShake: stranger.keptAsShake,
     };
   }
 

@@ -15,6 +15,7 @@ import {
   mapCropNormalizedToVideoPixel,
   type StrangerCheckContext,
 } from "./crop";
+import { unflipLandmarksInCrop } from "./careful";
 import { VitPoseDetector, type VitPoseDtype } from "./vitpose";
 
 export interface DetectionOutcome {
@@ -151,8 +152,12 @@ export class PoseDetector {
   async detectInCrop(
     video: HTMLVideoElement,
     crop: Rect,
-    strangerCtx?: StrangerCheckContext | null
+    strangerCtx?: StrangerCheckContext | null,
+    options?: { skipStrangerCheck?: boolean; flipHorizontal?: boolean }
   ): Promise<DetectionOutcome> {
+    const skipStrangerCheck = options?.skipStrangerCheck ?? false;
+    const flipHorizontal = options?.flipHorizontal ?? false;
+
     const scaled = computeScaledSize(
       crop.width,
       crop.height,
@@ -167,19 +172,45 @@ export class PoseDetector {
     }
 
     // 動画の端ではみ出した部分は黒で埋め、横3：縦4を保つ（設計書 4.3）
-    drawPaddedCropToCanvas(
-      this.ctx,
-      video,
-      crop,
-      scaled.width,
-      scaled.height
-    );
+    if (flipHorizontal) {
+      this.ctx.save();
+      this.ctx.translate(scaled.width, 0);
+      this.ctx.scale(-1, 1);
+      drawPaddedCropToCanvas(
+        this.ctx,
+        video,
+        crop,
+        scaled.width,
+        scaled.height
+      );
+      this.ctx.restore();
+    } else {
+      drawPaddedCropToCanvas(
+        this.ctx,
+        video,
+        crop,
+        scaled.width,
+        scaled.height
+      );
+    }
 
     if (this.loadedVariant === "vitpose") {
       if (!this.vitpose) {
         throw new Error("VitPoseDetector が初期化されていません");
       }
-      return this.vitpose.detectCanvas(this.canvas, crop, strangerCtx);
+      const res = await this.vitpose.detectCanvas(
+        this.canvas,
+        crop,
+        strangerCtx,
+        skipStrangerCheck
+      );
+      if (flipHorizontal && res.landmarks) {
+        return {
+          ...res,
+          landmarks: unflipLandmarksInCrop(res.landmarks, crop),
+        };
+      }
+      return res;
     }
 
     if (!this.landmarker) {
@@ -217,22 +248,31 @@ export class PoseDetector {
       }
     }
 
+    const finalBody = flipHorizontal ? unflipLandmarksInCrop(body, crop) : body;
+
     // 4.3 (6) 位置だけで別人と決めず、胴の長さ比・ずれ上限・姿勢差で判定する（ViTPose と共通）
-    const stranger = evaluateStrangerCheck(crop, body, strangerCtx);
-    if (stranger.isStranger) {
+    if (!skipStrangerCheck) {
+      const stranger = evaluateStrangerCheck(crop, finalBody, strangerCtx);
+      if (stranger.isStranger) {
+        return {
+          landmarks: null,
+          hasAllRequiredJoints: false,
+          rawScores,
+          rejectReason: "hipDrift",
+        };
+      }
       return {
-        landmarks: null,
-        hasAllRequiredJoints: false,
+        landmarks: finalBody,
+        hasAllRequiredJoints: hasAllRequiredJoints(finalBody),
         rawScores,
-        rejectReason: "hipDrift",
+        keptAsShake: stranger.keptAsShake,
       };
     }
 
     return {
-      landmarks: body,
-      hasAllRequiredJoints: hasAllRequiredJoints(body),
+      landmarks: finalBody,
+      hasAllRequiredJoints: hasAllRequiredJoints(finalBody),
       rawScores,
-      keptAsShake: stranger.keptAsShake,
     };
   }
 
