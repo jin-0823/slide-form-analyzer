@@ -465,6 +465,7 @@ export function mountStage2App(root: HTMLElement): void {
         <div id="advice-hero-card" class="advice-hero">
           <h2 id="advice-headline" class="advice-headline">--</h2>
           <p id="advice-reason" class="advice-reason"></p>
+          <p id="advice-disclaimer" class="advice-disclaimer hidden"></p>
           <div class="btn-row" style="margin-bottom: 6px;">
             <button id="btn-advice-jump" type="button" class="btn-primary hidden">
               最も差が出た場面を見る
@@ -760,6 +761,7 @@ export function mountStage2App(root: HTMLElement): void {
 
   const adviceHeadline = root.querySelector<HTMLElement>("#advice-headline")!;
   const adviceReason = root.querySelector<HTMLElement>("#advice-reason")!;
+  const adviceDisclaimer = root.querySelector<HTMLElement>("#advice-disclaimer")!;
   const btnAdviceJump = root.querySelector<HTMLButtonElement>("#btn-advice-jump")!;
   const adviceCertainty = root.querySelector<HTMLElement>("#advice-certainty")!;
   const advicePrevNote = root.querySelector<HTMLElement>("#advice-prev-note")!;
@@ -1904,6 +1906,13 @@ export function mountStage2App(root: HTMLElement): void {
 
     adviceHeadline.textContent = pres.headline;
     adviceReason.textContent = pres.reason;
+    if (pres.disclaimer) {
+      adviceDisclaimer.textContent = pres.disclaimer;
+      adviceDisclaimer.classList.remove("hidden");
+    } else {
+      adviceDisclaimer.textContent = "";
+      adviceDisclaimer.classList.add("hidden");
+    }
     adviceCertainty.textContent = pres.certainty;
 
     if (pres.turnIndex >= 0 && pres.turnIndex < r.turns.length) {

@@ -197,6 +197,80 @@ describe("設計書 10章：規則テスト（全6項目）", () => {
     expect(p.headline).toBe("右ターンで、内足を引いて押す");
     expect(p.reason).toContain("0.18");
     expect(p.reason).not.toMatch(/原因|上手い|下手|まっすぐ伸ばす/);
+    expect(p.disclaimer).toBe(
+      "これは体の形から出した候補です。踏む力や原因は測れません。コーチの言葉を優先してください"
+    );
+  });
+
+  it("6.5 左ターンの outer-extend の見出しに「右足」、右ターンなら「左足」が入る", () => {
+    const summary = makeEmptySummary();
+    summary["outer-extend"] = {
+      left: { value: 1.04, turns: 2 },
+      right: { value: 1.12, turns: 2 },
+    };
+
+    const leftPres = buildAdvicePresentation({
+      advice: {
+        kind: "fix",
+        metric: "outer-extend",
+        side: "left",
+        basis: "leftRight",
+        diff: 0.08,
+        score: 1.33,
+        turnIndex: 0,
+      },
+      technique: "carving",
+      view: "back",
+      summary,
+      detectionRate: 0.92,
+    });
+    expect(leftPres.headline).toBe("左ターンで、内足を軽くして右足を踏む");
+    expect(leftPres.reason).toBe(
+      "左ターンは、外足（右足）の伸びが反対より0.08小さいです。"
+    );
+
+    const rightPres = buildAdvicePresentation({
+      advice: {
+        kind: "fix",
+        metric: "outer-extend",
+        side: "right",
+        basis: "leftRight",
+        diff: 0.08,
+        score: 1.33,
+        turnIndex: 1,
+      },
+      technique: "carving",
+      view: "back",
+      summary,
+      detectionRate: 0.92,
+    });
+    expect(rightPres.headline).toBe("右ターンで、内足を軽くして左足を踏む");
+    expect(rightPres.reason).toBe(
+      "右ターンは、外足（左足）の伸びが反対より0.08小さいです。"
+    );
+
+    const angPres = buildAdvicePresentation({
+      advice: {
+        kind: "fix",
+        metric: "angulation",
+        side: "right",
+        basis: "leftRight",
+        diff: 10,
+        score: 1.25,
+        turnIndex: 1,
+      },
+      technique: "carving",
+      view: "back",
+      summary,
+      detectionRate: 0.92,
+    });
+    expect(angPres.headline).toBe("右ターンで、頭を内側に入れず肩を水平に");
+    expect(angPres.reason).toBe(
+      "右ターンは、くの字の角度が反対より10度小さいです。"
+    );
+    expect(angPres.disclaimer).toBe(
+      "これは体の形から出した候補です。踏む力や原因は測れません。コーチの言葉を優先してください"
+    );
   });
 });
 
