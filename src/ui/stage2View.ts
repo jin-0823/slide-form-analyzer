@@ -47,6 +47,12 @@ import {
   getHipCenter,
   type StrangerCheckContext,
 } from "../pose/crop";
+import {
+  repairCarefulSegment,
+  runCarefulAnalysis,
+  type CarefulAnchorInput,
+  type CarefulRunCache,
+} from "../pose/carefulRunner";
 import { PoseDetector } from "../pose/detector";
 import type { VitPoseDtype } from "../pose/vitpose";
 import {
@@ -62,6 +68,7 @@ import {
 } from "../storage/db";
 import type {
   Advice,
+  AnalysisMode,
   BodyLandmarks,
   CaptureSettings,
   CaptureType,
@@ -126,6 +133,7 @@ type ScreenMode =
   | "setup"
   | "analyzing"
   | "reselect"
+  | "repair"
   | "result"
   | "verify";
 
@@ -471,18 +479,35 @@ export function mountStage2App(root: HTMLElement): void {
             <div id="video-error" class="error-box hidden"></div>
 
             <div id="setup-canvas-area" class="hidden">
-              <p class="canvas-hint">最初のコマで、滑走者を指またはマウスで四角く囲んでください</p>
+              <div id="careful-anchor-bar" class="hidden" style="margin-bottom: 8px;">
+                <p id="careful-anchor-label" class="info-text" style="font-weight: 700; margin: 0 0 6px 0;"></p>
+                <div id="careful-anchor-pills" class="btn-row" style="gap: 4px; margin-bottom: 6px;"></div>
+              </div>
+              <p id="setup-canvas-hint" class="canvas-hint">最初のコマで、滑走者を指またはマウスで四角く囲んでください</p>
               <div class="stage-canvas-wrap">
                 <canvas id="setup-canvas"></canvas>
               </div>
               <div class="btn-row" style="margin-top: 8px;">
-                <button id="btn-clear-box" type="button">囲みをやり直す</button>
+                <button id="btn-setup-zoom" type="button" style="min-height: 40px; padding: 6px 10px; font-size: 0.86rem;">拡大（×2）</button>
+                <button id="btn-anchor-prev-frame" type="button" class="hidden" style="min-height: 40px; padding: 6px 10px; font-size: 0.86rem;">少し前（-0.1秒）</button>
+                <button id="btn-anchor-next-frame" type="button" class="hidden" style="min-height: 40px; padding: 6px 10px; font-size: 0.86rem;">少し後（+0.1秒）</button>
+                <button id="btn-anchor-next-step" type="button" class="btn-primary hidden" style="min-height: 40px; padding: 6px 12px; font-size: 0.86rem;">次の囲みへ →</button>
+                <button id="btn-clear-box" type="button" style="min-height: 40px; padding: 6px 10px; font-size: 0.86rem;">囲みをやり直す</button>
               </div>
             </div>
           </div>
 
           <div class="card">
             <h2>2. 撮影条件（4.1）と範囲</h2>
+
+            <div class="field">
+              <label>分析モード</label>
+              <div class="segmented">
+                <button id="btn-mode-careful" type="button">じっくり分析（正確・fp32）</button>
+                <button id="btn-mode-fast" type="button">はやい分析</button>
+              </div>
+              <p id="mode-hint" class="info-text" style="margin: 4px 0 0 0;"></p>
+            </div>
 
             <div class="field">
               <label>練習内容（スキー）</label>
@@ -623,6 +648,30 @@ export function mountStage2App(root: HTMLElement): void {
             </button>
             <button id="btn-stop-from-reselect" type="button">
               ここまでで結果を見る
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3.5 途切れた所の修復用囲み画面（じっくり分析） -->
+      <section id="screen-repair" class="hidden">
+        <div class="card">
+          <h2>見えなかった場面を囲んで直す（前後1秒を再計算）</h2>
+          <p id="repair-message" class="info-text"></p>
+          <div class="stage-canvas-wrap" style="margin: 10px 0;">
+            <canvas id="repair-canvas"></canvas>
+          </div>
+          <div class="btn-row" style="margin-bottom: 8px;">
+            <button id="btn-repair-zoom" type="button" style="min-height: 40px; padding: 6px 10px; font-size: 0.86rem;">拡大（×2）</button>
+            <button id="btn-repair-prev" type="button" style="min-height: 40px; padding: 6px 10px; font-size: 0.86rem;">少し前（-0.1秒）</button>
+            <button id="btn-repair-next" type="button" style="min-height: 40px; padding: 6px 10px; font-size: 0.86rem;">少し後（+0.1秒）</button>
+          </div>
+          <div class="btn-row">
+            <button id="btn-repair-run" type="button" class="btn-primary" disabled>
+              この囲みで前後1秒を計算し直す
+            </button>
+            <button id="btn-repair-cancel" type="button">
+              やめる
             </button>
           </div>
         </div>
@@ -858,6 +907,7 @@ export function mountStage2App(root: HTMLElement): void {
               <p id="res-meta" class="info-text"></p>
               <div id="res-diag-summary" class="info-text" style="font-size: 0.84rem;"></div>
               <div id="res-stranger-ranges" class="turn-item-actions" style="margin-top: 4px;"></div>
+              <div id="res-missing-ranges" class="turn-item-actions" style="margin-top: 6px;"></div>
               <div id="res-diag-joints" class="info-text" style="font-size: 0.82rem;"></div>
 
               <div class="btn-row" style="margin-top: 12px;">
@@ -979,6 +1029,7 @@ export function mountStage2App(root: HTMLElement): void {
   const screenSetup = root.querySelector<HTMLElement>("#screen-setup")!;
   const screenAnalyzing = root.querySelector<HTMLElement>("#screen-analyzing")!;
   const screenReselect = root.querySelector<HTMLElement>("#screen-reselect")!;
+  const screenRepair = root.querySelector<HTMLElement>("#screen-repair")!;
   const screenResult = root.querySelector<HTMLElement>("#screen-result")!;
   const screenVerify = root.querySelector<HTMLElement>("#screen-verify")!;
 
@@ -986,8 +1037,27 @@ export function mountStage2App(root: HTMLElement): void {
   const videoMeta = root.querySelector<HTMLElement>("#video-meta")!;
   const videoError = root.querySelector<HTMLElement>("#video-error")!;
   const setupCanvasArea = root.querySelector<HTMLElement>("#setup-canvas-area")!;
+  const carefulAnchorBar = root.querySelector<HTMLElement>("#careful-anchor-bar")!;
+  const carefulAnchorLabel = root.querySelector<HTMLElement>("#careful-anchor-label")!;
+  const carefulAnchorPills = root.querySelector<HTMLElement>("#careful-anchor-pills")!;
+  const setupCanvasHint = root.querySelector<HTMLElement>("#setup-canvas-hint")!;
   const setupCanvas = root.querySelector<HTMLCanvasElement>("#setup-canvas")!;
+  const btnSetupZoom = root.querySelector<HTMLButtonElement>("#btn-setup-zoom")!;
+  const btnAnchorPrevFrame = root.querySelector<HTMLButtonElement>("#btn-anchor-prev-frame")!;
+  const btnAnchorNextFrame = root.querySelector<HTMLButtonElement>("#btn-anchor-next-frame")!;
+  const btnAnchorNextStep = root.querySelector<HTMLButtonElement>("#btn-anchor-next-step")!;
   const btnClearBox = root.querySelector<HTMLButtonElement>("#btn-clear-box")!;
+  const btnModeCareful = root.querySelector<HTMLButtonElement>("#btn-mode-careful")!;
+  const btnModeFast = root.querySelector<HTMLButtonElement>("#btn-mode-fast")!;
+  const modeHint = root.querySelector<HTMLElement>("#mode-hint")!;
+
+  const repairMessage = root.querySelector<HTMLElement>("#repair-message")!;
+  const repairCanvas = root.querySelector<HTMLCanvasElement>("#repair-canvas")!;
+  const btnRepairZoom = root.querySelector<HTMLButtonElement>("#btn-repair-zoom")!;
+  const btnRepairPrev = root.querySelector<HTMLButtonElement>("#btn-repair-prev")!;
+  const btnRepairNext = root.querySelector<HTMLButtonElement>("#btn-repair-next")!;
+  const btnRepairRun = root.querySelector<HTMLButtonElement>("#btn-repair-run")!;
+  const btnRepairCancel = root.querySelector<HTMLButtonElement>("#btn-repair-cancel")!;
 
   const btnTechCarving = root.querySelector<HTMLButtonElement>("#btn-tech-carving")!;
   const btnTechRail = root.querySelector<HTMLButtonElement>("#btn-tech-rail")!;
@@ -1120,6 +1190,7 @@ export function mountStage2App(root: HTMLElement): void {
   const resMeta = root.querySelector<HTMLElement>("#res-meta")!;
   const resDiagSummary = root.querySelector<HTMLElement>("#res-diag-summary")!;
   const resStrangerRanges = root.querySelector<HTMLElement>("#res-stranger-ranges")!;
+  const resMissingRanges = root.querySelector<HTMLElement>("#res-missing-ranges")!;
   const resDiagJoints = root.querySelector<HTMLElement>("#res-diag-joints")!;
   const btnOpenVerify = root.querySelector<HTMLButtonElement>("#btn-open-verify")!;
   const btnOpenMobileCompare = root.querySelector<HTMLButtonElement>("#btn-open-mobile-compare")!;
@@ -1147,6 +1218,31 @@ export function mountStage2App(root: HTMLElement): void {
   let endSec: number = CONFIG.DEFAULT_RANGE_SEC;
   let fps: FpsOption = CONFIG.DEFAULT_FPS;
   let cropMultiplier: number = CONFIG.CROP_BODY_HEIGHT_MULTIPLIER;
+  const isPcDevice =
+    typeof window === "undefined"
+      ? true
+      : window.innerWidth >= 900 ||
+        !(
+          typeof navigator !== "undefined" &&
+          navigator.maxTouchPoints > 0 &&
+          window.innerWidth < 900
+        );
+  let analysisMode: AnalysisMode = isPcDevice ? "careful" : "fast";
+
+  const ANCHOR_RATIOS = [0, 0.25, 0.5, 0.75, 1] as const;
+  const ANCHOR_NAMES = ["最初", "1/4", "1/2", "3/4", "最後"] as const;
+  let carefulAnchors: { timeSec: number; box: Rect | null }[] = ANCHOR_RATIOS.map(
+    () => ({ timeSec: 0, box: null })
+  );
+  let activeAnchorIdx = 0;
+  let setupZoomed = false;
+  let lastBoxSize: { width: number; height: number } | null = null;
+  let currentCarefulCache: CarefulRunCache | null = null;
+
+  let repairTimeSec = 0;
+  let repairBox: Rect | null = null;
+  let repairZoomed = false;
+
   let modelVariant: PoseModelVariant = "vitpose";
   let vitposeDtype: VitPoseDtype = CONFIG.VITPOSE_DTYPE;
   let initialBox: Rect | null = null;
@@ -1324,7 +1420,9 @@ export function mountStage2App(root: HTMLElement): void {
   function showScreen(mode: ScreenMode): void {
     stopPlayback();
     exitRollPickMode();
-    pwaUpdater.setAnalyzing(mode === "analyzing" || mode === "reselect");
+    pwaUpdater.setAnalyzing(
+      mode === "analyzing" || mode === "reselect" || mode === "repair"
+    );
     screenList.classList.toggle("hidden", mode !== "list");
     screenDetail.classList.toggle("hidden", mode !== "detail");
     screenCompare.classList.toggle("hidden", mode !== "compare");
@@ -1332,6 +1430,7 @@ export function mountStage2App(root: HTMLElement): void {
     screenSetup.classList.toggle("hidden", mode !== "setup");
     screenAnalyzing.classList.toggle("hidden", mode !== "analyzing");
     screenReselect.classList.toggle("hidden", mode !== "reselect");
+    screenRepair.classList.toggle("hidden", mode !== "repair");
     screenResult.classList.toggle("hidden", mode !== "result");
     screenVerify.classList.toggle("hidden", mode !== "verify");
   }
@@ -2106,10 +2205,129 @@ export function mountStage2App(root: HTMLElement): void {
     }
   });
 
+  function formatEtaJa(etaSec: number | null): string {
+    if (etaSec === null || !Number.isFinite(etaSec) || etaSec < 0) return "";
+    const s = Math.max(1, Math.round(etaSec));
+    if (s >= 60) {
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return ` ・ 残り約${m}分${r}秒`;
+    }
+    return ` ・ 残り約${s}秒`;
+  }
+
+  function resetCarefulAnchors(): void {
+    const span = Math.max(0, endSec - startSec);
+    carefulAnchors = ANCHOR_RATIOS.map((ratio) => ({
+      timeSec: Number((startSec + span * ratio).toFixed(2)),
+      box: null,
+    }));
+    activeAnchorIdx = 0;
+    lastBoxSize = null;
+  }
+
+  function getActiveSetupBox(): Rect | null {
+    return analysisMode === "careful"
+      ? carefulAnchors[activeAnchorIdx]?.box ?? null
+      : initialBox;
+  }
+
+  function setActiveSetupBox(box: Rect | null): void {
+    if (box) {
+      lastBoxSize = { width: box.width, height: box.height };
+    }
+    if (analysisMode === "careful") {
+      if (carefulAnchors[activeAnchorIdx]) {
+        carefulAnchors[activeAnchorIdx].box = box;
+      }
+      renderCarefulAnchorBar();
+    } else {
+      initialBox = box;
+    }
+    updateStartButton();
+  }
+
+  function computeZoomRectForBox(
+    box: Rect | null,
+    zoomed: boolean
+  ): Rect {
+    if (!zoomed || videoWidth <= 0 || videoHeight <= 0) {
+      return { x: 0, y: 0, width: videoWidth, height: videoHeight };
+    }
+    const vw = videoWidth / 2;
+    const vh = videoHeight / 2;
+    const cx = box ? box.x + box.width / 2 : videoWidth / 2;
+    const cy = box ? box.y + box.height / 2 : videoHeight / 2;
+    const x = Math.max(0, Math.min(videoWidth - vw, cx - vw / 2));
+    const y = Math.max(0, Math.min(videoHeight - vh, cy - vh / 2));
+    return { x, y, width: vw, height: vh };
+  }
+
+  function renderCarefulAnchorBar(): void {
+    const isCareful = analysisMode === "careful";
+    carefulAnchorBar.classList.toggle("hidden", !isCareful);
+    btnAnchorPrevFrame.classList.toggle("hidden", !isCareful);
+    btnAnchorNextFrame.classList.toggle("hidden", !isCareful);
+    btnAnchorNextStep.classList.toggle(
+      "hidden",
+      !isCareful || activeAnchorIdx >= ANCHOR_RATIOS.length - 1
+    );
+    if (!isCareful) {
+      setupCanvasHint.textContent =
+        "最初のコマで、滑走者を指またはマウスで四角く囲んでください";
+      return;
+    }
+    const cur = carefulAnchors[activeAnchorIdx];
+    const doneCount = carefulAnchors.filter((a) => a.box !== null).length;
+    carefulAnchorLabel.textContent = `囲み ${activeAnchorIdx + 1} / 5（${
+      ANCHOR_NAMES[activeAnchorIdx]
+    }・${cur.timeSec.toFixed(1)}秒） — 完了 ${doneCount}/5`;
+    setupCanvasHint.textContent = lastBoxSize
+      ? "ドラッグで囲むか、滑走者を1回タップ（前の囲みサイズを引き継ぎ）してください。隠れていれば少し前・少し後でずらせます。"
+      : "滑走者を指またはマウスで四角く囲んでください。隠れていれば少し前・少し後でずらせます。";
+
+    carefulAnchorPills.innerHTML = carefulAnchors
+      .map((a, idx) => {
+        const done = a.box !== null;
+        const active = idx === activeAnchorIdx;
+        return `<button type="button" data-anchor-idx="${idx}" class="${
+          active ? "btn-active" : ""
+        }" style="min-height: 36px; padding: 4px 8px; font-size: 0.8rem;">${
+          idx + 1
+        }:${ANCHOR_NAMES[idx]}${done ? "✓" : ""}</button>`;
+      })
+      .join("");
+  }
+
+  function syncModeUI(): void {
+    btnModeCareful.classList.toggle("btn-active", analysisMode === "careful");
+    btnModeFast.classList.toggle("btn-active", analysisMode === "fast");
+    modeHint.textContent =
+      analysisMode === "careful"
+        ? "5か所で囲み、双方向・多尺度・服の色・反転平均（fp32）で正確に追跡します。時間はかかりますが横切りに強いです。"
+        : "最初の1か所だけ囲んで素早く分析します（q4f16 標準）。";
+    renderCarefulAnchorBar();
+    updateStartButton();
+  }
+
+  async function seekToActiveSetupFrame(): Promise<void> {
+    if (videoDuration <= 0) return;
+    const t =
+      analysisMode === "careful"
+        ? carefulAnchors[activeAnchorIdx]?.timeSec ?? startSec
+        : startSec;
+    await seekVideo(video, t);
+    drawSetupFrame();
+  }
+
   function updateStartButton(): void {
+    const carefulReady =
+      analysisMode === "careful"
+        ? carefulAnchors.every((a) => a.box !== null)
+        : initialBox !== null;
     const ready =
       videoDuration > 0 &&
-      initialBox !== null &&
+      carefulReady &&
       selectedView !== null &&
       endSec > startSec;
     btnStartAnalysis.disabled = !ready;
@@ -2117,11 +2335,18 @@ export function mountStage2App(root: HTMLElement): void {
       startHint.textContent = "動画を選ぶと開始位置と囲みを設定できます。";
     } else if (!selectedView) {
       startHint.textContent = "「見えている向き」を選んでください。";
-    } else if (!initialBox) {
-      startHint.textContent = "最初のコマで滑走者を四角く囲むと開始できます。";
+    } else if (!carefulReady) {
+      if (analysisMode === "careful") {
+        const doneCount = carefulAnchors.filter((a) => a.box !== null).length;
+        startHint.textContent = `5か所すべて囲むと開始できます（現在 ${doneCount}/5）。`;
+      } else {
+        startHint.textContent = "最初のコマで滑走者を四角く囲むと開始できます。";
+      }
     } else {
       const dur = (endSec - startSec).toFixed(1);
-      startHint.textContent = `選択範囲 ${dur}秒（約${Math.round(
+      const modeLbl =
+        analysisMode === "careful" ? "じっくり分析（fp32）" : "はやい分析";
+      startHint.textContent = `${modeLbl}で ${dur}秒（約${Math.round(
         (endSec - startSec) * fps
       )}コマ）を分析します。`;
     }
@@ -2210,9 +2435,29 @@ export function mountStage2App(root: HTMLElement): void {
     setupCanvas.width = videoWidth;
     setupCanvas.height = videoHeight;
     const ctx = setupCanvas.getContext("2d")!;
-    ctx.drawImage(video, 0, 0, videoWidth, videoHeight);
-    if (initialBox) {
-      drawSelectionBox(ctx, initialBox, videoWidth, videoHeight);
+    const activeBox = getActiveSetupBox();
+    const vr = computeZoomRectForBox(activeBox, setupZoomed);
+    ctx.drawImage(video, vr.x, vr.y, vr.width, vr.height, 0, 0, videoWidth, videoHeight);
+    if (activeBox) {
+      const mapped = mapRectToView(activeBox, vr, videoWidth, videoHeight);
+      if (mapped) {
+        drawSelectionBox(ctx, mapped, videoWidth, videoHeight);
+      }
+    }
+  }
+
+  function drawRepairFrame(): void {
+    if (videoWidth <= 0 || videoHeight <= 0) return;
+    repairCanvas.width = videoWidth;
+    repairCanvas.height = videoHeight;
+    const ctx = repairCanvas.getContext("2d")!;
+    const vr = computeZoomRectForBox(repairBox, repairZoomed);
+    ctx.drawImage(video, vr.x, vr.y, vr.width, vr.height, 0, 0, videoWidth, videoHeight);
+    if (repairBox) {
+      const mapped = mapRectToView(repairBox, vr, videoWidth, videoHeight);
+      if (mapped) {
+        drawSelectionBox(ctx, mapped, videoWidth, videoHeight);
+      }
     }
   }
 
@@ -2227,17 +2472,279 @@ export function mountStage2App(root: HTMLElement): void {
     }
   }
 
-  bindBoxSelector(
-    setupCanvas,
-    (box) => {
-      initialBox = box;
-      updateStartButton();
-    },
-    () => {
+  function bindZoomableBoxSelector(params: {
+    canvas: HTMLCanvasElement;
+    getViewRect: () => Rect;
+    redrawBase: () => void;
+    onBoxChange: (vidBox: Rect | null) => void;
+    allowTapInheritSize?: () => { width: number; height: number } | null;
+  }): void {
+    const { canvas, getViewRect, redrawBase, onBoxChange, allowTapInheritSize } =
+      params;
+    let dragging = false;
+    let startPt: Point2D | null = null;
+    let activeVr: Rect = { x: 0, y: 0, width: 1, height: 1 };
+
+    const canvasToVideoRect = (cBox: Rect, vr: Rect): Rect => ({
+      x: Math.max(0, vr.x + (cBox.x / canvas.width) * vr.width),
+      y: Math.max(0, vr.y + (cBox.y / canvas.height) * vr.height),
+      width: Math.min(videoWidth, (cBox.width / canvas.width) * vr.width),
+      height: Math.min(videoHeight, (cBox.height / canvas.height) * vr.height),
+    });
+
+    canvas.addEventListener("pointerdown", (e) => {
+      if (canvas.width <= 0 || canvas.height <= 0) return;
+      canvas.setPointerCapture(e.pointerId);
+      dragging = true;
+      activeVr = getViewRect();
+      startPt = clientToCanvasCoords(canvas, e.clientX, e.clientY);
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!dragging || !startPt) return;
+      const cur = clientToCanvasCoords(canvas, e.clientX, e.clientY);
+      redrawBase();
+      const ctx = canvas.getContext("2d")!;
+      drawSelectionBox(
+        ctx,
+        {
+          x: Math.min(startPt.x, cur.x),
+          y: Math.min(startPt.y, cur.y),
+          width: Math.abs(cur.x - startPt.x),
+          height: Math.abs(cur.y - startPt.y),
+        },
+        canvas.width,
+        canvas.height
+      );
+    });
+
+    const finishDrag = (e: PointerEvent) => {
+      if (!dragging || !startPt) return;
+      dragging = false;
+      const cur = clientToCanvasCoords(canvas, e.clientX, e.clientY);
+      const width = Math.abs(cur.x - startPt.x);
+      const height = Math.abs(cur.y - startPt.y);
+      const minSize = Math.max(12, Math.min(canvas.width, canvas.height) * 0.03);
+
+      if (width >= minSize && height >= minSize) {
+        const vidBox = canvasToVideoRect(
+          {
+            x: Math.min(startPt.x, cur.x),
+            y: Math.min(startPt.y, cur.y),
+            width,
+            height,
+          },
+          activeVr
+        );
+        onBoxChange(vidBox);
+      } else {
+        // ドラッグが小さい場合：前の囲みの大きさを引き継いでタップ位置を中心に配置
+        const inherit = allowTapInheritSize?.();
+        if (inherit && videoWidth > 0 && videoHeight > 0) {
+          const cx = activeVr.x + (cur.x / canvas.width) * activeVr.width;
+          const cy = activeVr.y + (cur.y / canvas.height) * activeVr.height;
+          const bx = Math.max(
+            0,
+            Math.min(videoWidth - inherit.width, cx - inherit.width / 2)
+          );
+          const by = Math.max(
+            0,
+            Math.min(videoHeight - inherit.height, cy - inherit.height / 2)
+          );
+          onBoxChange({
+            x: bx,
+            y: by,
+            width: Math.min(videoWidth, inherit.width),
+            height: Math.min(videoHeight, inherit.height),
+          });
+        } else {
+          onBoxChange(null);
+        }
+      }
+      startPt = null;
+    };
+
+    canvas.addEventListener("pointerup", finishDrag);
+    canvas.addEventListener("pointercancel", () => {
+      dragging = false;
+      startPt = null;
+    });
+  }
+
+  bindZoomableBoxSelector({
+    canvas: setupCanvas,
+    getViewRect: () => computeZoomRectForBox(getActiveSetupBox(), setupZoomed),
+    redrawBase: () => {
       const ctx = setupCanvas.getContext("2d")!;
-      ctx.drawImage(video, 0, 0, videoWidth, videoHeight);
+      const vr = computeZoomRectForBox(getActiveSetupBox(), setupZoomed);
+      ctx.drawImage(video, vr.x, vr.y, vr.width, vr.height, 0, 0, videoWidth, videoHeight);
+    },
+    onBoxChange: (vidBox) => {
+      setActiveSetupBox(vidBox);
+      drawSetupFrame();
+    },
+    allowTapInheritSize: () =>
+      analysisMode === "careful" ? lastBoxSize : null,
+  });
+
+  bindZoomableBoxSelector({
+    canvas: repairCanvas,
+    getViewRect: () => computeZoomRectForBox(repairBox, repairZoomed),
+    redrawBase: () => {
+      const ctx = repairCanvas.getContext("2d")!;
+      const vr = computeZoomRectForBox(repairBox, repairZoomed);
+      ctx.drawImage(video, vr.x, vr.y, vr.width, vr.height, 0, 0, videoWidth, videoHeight);
+    },
+    onBoxChange: (vidBox) => {
+      repairBox = vidBox;
+      if (vidBox) lastBoxSize = { width: vidBox.width, height: vidBox.height };
+      btnRepairRun.disabled = repairBox === null;
+      drawRepairFrame();
+    },
+    allowTapInheritSize: () => lastBoxSize,
+  });
+
+  btnModeCareful.addEventListener("click", () => {
+    analysisMode = "careful";
+    syncModeUI();
+    void seekToActiveSetupFrame();
+  });
+  btnModeFast.addEventListener("click", () => {
+    analysisMode = "fast";
+    syncModeUI();
+    void seekToActiveSetupFrame();
+  });
+
+  btnSetupZoom.addEventListener("click", () => {
+    setupZoomed = !setupZoomed;
+    btnSetupZoom.classList.toggle("btn-active", setupZoomed);
+    btnSetupZoom.textContent = setupZoomed ? "拡大中（戻す）" : "拡大（×2）";
+    drawSetupFrame();
+  });
+
+  carefulAnchorPills.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-anchor-idx]"
+    );
+    if (!btn) return;
+    const idx = parseInt(btn.dataset.anchorIdx ?? "0", 10);
+    if (!Number.isFinite(idx) || idx < 0 || idx >= carefulAnchors.length) return;
+    activeAnchorIdx = idx;
+    renderCarefulAnchorBar();
+    void seekToActiveSetupFrame();
+  });
+
+  btnAnchorPrevFrame.addEventListener("click", () => {
+    if (analysisMode !== "careful" || videoDuration <= 0) return;
+    const cur = carefulAnchors[activeAnchorIdx];
+    cur.timeSec = Number(Math.max(startSec, cur.timeSec - 0.1).toFixed(2));
+    renderCarefulAnchorBar();
+    void seekToActiveSetupFrame();
+  });
+
+  btnAnchorNextFrame.addEventListener("click", () => {
+    if (analysisMode !== "careful" || videoDuration <= 0) return;
+    const cur = carefulAnchors[activeAnchorIdx];
+    cur.timeSec = Number(Math.min(endSec, cur.timeSec + 0.1).toFixed(2));
+    renderCarefulAnchorBar();
+    void seekToActiveSetupFrame();
+  });
+
+  btnAnchorNextStep.addEventListener("click", () => {
+    if (activeAnchorIdx < carefulAnchors.length - 1) {
+      activeAnchorIdx++;
+      renderCarefulAnchorBar();
+      void seekToActiveSetupFrame();
     }
-  );
+  });
+
+  btnRepairZoom.addEventListener("click", () => {
+    repairZoomed = !repairZoomed;
+    btnRepairZoom.classList.toggle("btn-active", repairZoomed);
+    btnRepairZoom.textContent = repairZoomed ? "拡大中（戻す）" : "拡大（×2）";
+    drawRepairFrame();
+  });
+
+  btnRepairPrev.addEventListener("click", async () => {
+    if (!currentResult) return;
+    repairTimeSec = Number(
+      Math.max(currentResult.range.startSec, repairTimeSec - 0.1).toFixed(2)
+    );
+    repairMessage.textContent = `時刻 ${repairTimeSec.toFixed(
+      1
+    )}秒：本人を囲んでください（タップで前の囲みサイズを引き継げます）`;
+    await seekVideo(video, repairTimeSec);
+    drawRepairFrame();
+  });
+
+  btnRepairNext.addEventListener("click", async () => {
+    if (!currentResult) return;
+    repairTimeSec = Number(
+      Math.min(currentResult.range.endSec, repairTimeSec + 0.1).toFixed(2)
+    );
+    repairMessage.textContent = `時刻 ${repairTimeSec.toFixed(
+      1
+    )}秒：本人を囲んでください（タップで前の囲みサイズを引き継げます）`;
+    await seekVideo(video, repairTimeSec);
+    drawRepairFrame();
+  });
+
+  btnRepairCancel.addEventListener("click", () => {
+    showScreen("result");
+  });
+
+  btnRepairRun.addEventListener("click", async () => {
+    if (!currentResult || !currentCarefulCache || !repairBox) return;
+    showScreen("analyzing");
+    analyzeSlowWarn.classList.add("hidden");
+    analyzeProgressFill.style.width = "0%";
+    analyzeStatus.textContent = "追加した囲みの前後1秒を計算し直しています…";
+
+    abortController = new AbortController();
+    const signal = abortController.signal;
+    analyzeCanvas.width = videoWidth;
+    analyzeCanvas.height = videoHeight;
+    const analyzeCtx = analyzeCanvas.getContext("2d")!;
+
+    try {
+      await detector.init("vitpose", (msg) => {
+        analyzeStatus.textContent = msg;
+      }, "fp32");
+
+      const rep = await repairCarefulSegment({
+        cache: currentCarefulCache,
+        video,
+        detector,
+        newAnchor: { timeSec: repairTimeSec, box: repairBox },
+        signal,
+        onProgress: (info) => {
+          const pct = Math.min(100, Math.round((info.done / Math.max(1, info.total)) * 100));
+          analyzeProgressFill.style.width = `${pct}%`;
+          analyzeStatus.textContent = `${info.phase} (${pct}%)${formatEtaJa(info.etaSec)}`;
+          analyzeCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
+          drawSkeletonOverlay(analyzeCtx, info.landmarks, info.crop, {
+            showCrop: true,
+            showLabels: false,
+            videoWidth,
+            videoHeight,
+          });
+        },
+      });
+      currentCarefulCache = rep.cache;
+      abortController = null;
+      recomputeAnalysis(rep.rawFrames, currentResult.rollRefs, null, true);
+      showScreen("result");
+      await renderResultFrame(currentFrameIndex);
+    } catch (err) {
+      abortController = null;
+      showScreen("result");
+      analyzeStatus.textContent = `再計算に失敗しました: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+    }
+  });
+
+  syncModeUI();
 
   bindBoxSelector(
     reselectCanvas,
@@ -2320,8 +2827,9 @@ export function mountStage2App(root: HTMLElement): void {
       )}秒）`;
 
       setupCanvasArea.classList.remove("hidden");
-      await seekVideo(video, startSec);
-      drawSetupFrame();
+      resetCarefulAnchors();
+      renderCarefulAnchorBar();
+      await seekToActiveSetupFrame();
       updateStartButton();
       updateBenchVideoStatus();
     } catch {
@@ -2361,10 +2869,11 @@ export function mountStage2App(root: HTMLElement): void {
     inputEndSec.value = endSec.toFixed(1);
     sliderStartSec.value = startSec.toFixed(1);
 
-    if (changed === "start") {
+    resetCarefulAnchors();
+    renderCarefulAnchorBar();
+    if (changed === "start" || analysisMode === "careful") {
       initialBox = null;
-      await seekVideo(video, startSec);
-      drawSetupFrame();
+      await seekToActiveSetupFrame();
     }
     updateStartButton();
   }
@@ -2377,9 +2886,8 @@ export function mountStage2App(root: HTMLElement): void {
   });
 
   btnClearBox.addEventListener("click", () => {
-    initialBox = null;
+    setActiveSetupBox(null);
     drawSetupFrame();
-    updateStartButton();
   });
 
   btnFps30.addEventListener("click", () => {
@@ -2814,7 +3322,14 @@ export function mountStage2App(root: HTMLElement): void {
 
   // 分析実行
   btnStartAnalysis.addEventListener("click", async () => {
-    if (!initialBox || videoDuration <= 0 || !selectedView) return;
+    if (videoDuration <= 0 || !selectedView) return;
+    const isCareful = analysisMode === "careful";
+    if (isCareful) {
+      if (!carefulAnchors.every((a) => a.box !== null)) return;
+    } else {
+      if (!initialBox) return;
+    }
+
     const activeSettings: CaptureSettings = {
       sport: "ski",
       ...nonViewSettings,
@@ -2824,18 +3339,25 @@ export function mountStage2App(root: HTMLElement): void {
     showScreen("analyzing");
     analyzeSlowWarn.classList.add("hidden");
     analyzeProgressFill.style.width = "0%";
-    analyzeStatus.textContent = "骨格検出モデルを読み込んでいます…";
+    analyzeStatus.textContent = isCareful
+      ? "じっくり分析用の骨格検出モデル（ViTPose fp32）を読み込んでいます…"
+      : "骨格検出モデルを読み込んでいます…";
 
     abortController = new AbortController();
     const signal = abortController.signal;
 
+    const effectiveVariant: PoseModelVariant = isCareful
+      ? "vitpose"
+      : modelVariant;
+    const effectiveDtype: VitPoseDtype = isCareful ? "fp32" : vitposeDtype;
+
     try {
       await detector.init(
-        modelVariant,
+        effectiveVariant,
         (msg) => {
           analyzeStatus.textContent = msg;
         },
-        vitposeDtype
+        effectiveDtype
       );
     } catch (err) {
       showScreen("setup");
@@ -2847,24 +3369,65 @@ export function mountStage2App(root: HTMLElement): void {
     }
 
     const timestamps = buildFrameTimestamps(startSec, endSec, fps);
-    const rawFrames: PoseFrame[] = [];
-    let currentCrop = expandInitialRect(initialBox, videoWidth, videoHeight);
-    let lastFullHeight = currentCrop.height;
-    let prevHipCenter: Point2D | null = null;
-    let lastFullLandmarks: BodyLandmarks | null = null;
-    let consecutiveMisses = 0;
-    let detectedCount = 0;
+    let rawFrames: PoseFrame[] = [];
     let retryCount = 0;
     let cancelled = false;
+    let elapsedMs = 0;
 
     analyzeCanvas.width = videoWidth;
     analyzeCanvas.height = videoHeight;
     const analyzeCtx = analyzeCanvas.getContext("2d")!;
 
-    const startTimeMs = performance.now();
-    const first3FrameDurationsMs: number[] = [];
+    if (isCareful) {
+      const anchors: CarefulAnchorInput[] = carefulAnchors
+        .filter((a): a is { timeSec: number; box: Rect } => a.box !== null)
+        .map((a) => ({ timeSec: a.timeSec, box: { ...a.box } }));
 
-    for (let i = 0; i < timestamps.length; i++) {
+      const carefulRes = await runCarefulAnalysis({
+        video,
+        videoWidth,
+        videoHeight,
+        detector,
+        timestamps,
+        fps,
+        anchors,
+        cropMultiplier,
+        signal,
+        onProgress: (info) => {
+          const pct = Math.min(
+            100,
+            Math.round((info.done / Math.max(1, info.total)) * 100)
+          );
+          analyzeProgressFill.style.width = `${pct}%`;
+          analyzeStatus.textContent = `${info.phase} (${pct}%)${formatEtaJa(
+            info.etaSec
+          )}`;
+          analyzeCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
+          drawSkeletonOverlay(analyzeCtx, info.landmarks, info.crop, {
+            showCrop: true,
+            showLabels: false,
+            videoWidth,
+            videoHeight,
+          });
+        },
+      });
+      rawFrames = carefulRes.rawFrames;
+      currentCarefulCache = carefulRes.cache;
+      elapsedMs = carefulRes.elapsedMs;
+      cancelled = carefulRes.cancelled;
+    } else {
+      currentCarefulCache = null;
+      let currentCrop = expandInitialRect(initialBox!, videoWidth, videoHeight);
+      let lastFullHeight = currentCrop.height;
+      let prevHipCenter: Point2D | null = null;
+      let lastFullLandmarks: BodyLandmarks | null = null;
+      let consecutiveMisses = 0;
+      let detectedCount = 0;
+
+      const startTimeMs = performance.now();
+      const first3FrameDurationsMs: number[] = [];
+
+      for (let i = 0; i < timestamps.length; i++) {
       if (signal.aborted) {
         cancelled = true;
         break;
@@ -3059,7 +3622,8 @@ export function mountStage2App(root: HTMLElement): void {
       await new Promise((r) => setTimeout(r, 0));
     }
 
-    const elapsedMs = performance.now() - startTimeMs;
+      elapsedMs = performance.now() - startTimeMs;
+    }
     abortController = null;
 
     if (rawFrames.length === 0) {
@@ -3143,8 +3707,9 @@ export function mountStage2App(root: HTMLElement): void {
       elapsedMs,
       cancelled,
       delegate: detector.delegate,
-      modelVariant,
+      modelVariant: effectiveVariant,
       dtype: detector.dtype,
+      mode: analysisMode,
       cropMultiplier,
       retryCount,
     };
@@ -3362,7 +3927,9 @@ export function mountStage2App(root: HTMLElement): void {
           : "後ろ";
     resMeta.textContent = `${r.videoName} ・ スキー / ${
       r.settings.capture === "pan" ? "振り撮り" : "追い撮り"
-    } / ${viewLabel} ・ ${r.fps}fps ・ ${r.modelVariant}（${r.dtype} / ${r.delegate}）`;
+    } / ${viewLabel} ・ ${r.fps}fps ・ ${
+      r.mode === "careful" ? "じっくり分析" : "はやい分析"
+    } / ${r.modelVariant}（${r.dtype} / ${r.delegate}）`;
 
     if (r.detectionRate < CONFIG.MIN_DETECTION_RATE) {
       resLowWarning.textContent = `検出率が${Math.round(
@@ -3411,6 +3978,36 @@ export function mountStage2App(root: HTMLElement): void {
                 1
               )}〜${sr.endSec.toFixed(1)}秒（${sr.count}コマ）</button>`
           )
+          .join("");
+    }
+
+    // 見えなかった時間（landmarks === null の連続区間）と「ここを囲んで直す」ボタン
+    const missingRanges: { startSec: number; endSec: number; count: number }[] = [];
+    for (const f of r.rawFrames) {
+      if (f.landmarks === null) {
+        const prev = missingRanges[missingRanges.length - 1];
+        if (prev && f.t - prev.endSec <= 1.5 / r.fps + 1e-6) {
+          prev.endSec = f.t;
+          prev.count++;
+        } else {
+          missingRanges.push({ startSec: f.t, endSec: f.t, count: 1 });
+        }
+      }
+    }
+    if (missingRanges.length === 0) {
+      resMissingRanges.innerHTML = "";
+    } else {
+      const canRepair = r.mode === "careful" && currentCarefulCache !== null;
+      resMissingRanges.innerHTML =
+        `<span class="info-text" style="margin: 0;">見えなかった時間：</span>` +
+        missingRanges
+          .map((mr) => {
+            const mid = (mr.startSec + mr.endSec) / 2;
+            const rangeLbl = `${mr.startSec.toFixed(1)}〜${mr.endSec.toFixed(1)}秒（${mr.count}コマ）`;
+            return canRepair
+              ? `<button type="button" data-repair-sec="${mid}">${rangeLbl} ここを囲んで直す</button>`
+              : `<button type="button" data-jump-sec="${mr.startSec}">${rangeLbl}</button>`;
+          })
           .join("");
     }
 
@@ -3832,6 +4429,39 @@ export function mountStage2App(root: HTMLElement): void {
     if (!Number.isFinite(sec)) return;
     stopPlayback();
     void renderResultFrame(findNearestFrameIndex(sec));
+  });
+
+  resMissingRanges.addEventListener("click", async (e) => {
+    const repairBtn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-repair-sec]"
+    );
+    if (repairBtn && currentResult && currentCarefulCache) {
+      const sec = parseFloat(repairBtn.dataset.repairSec ?? "0");
+      if (!Number.isFinite(sec)) return;
+      stopPlayback();
+      repairTimeSec = sec;
+      repairBox = null;
+      repairZoomed = false;
+      btnRepairZoom.classList.remove("btn-active");
+      btnRepairZoom.textContent = "拡大（×2）";
+      btnRepairRun.disabled = true;
+      repairMessage.textContent = `時刻 ${repairTimeSec.toFixed(
+        1
+      )}秒：本人を囲んでください（タップで前の囲みサイズを引き継げます）`;
+      showScreen("repair");
+      await seekVideo(video, repairTimeSec);
+      drawRepairFrame();
+      return;
+    }
+    const jumpBtn = (e.target as HTMLElement).closest<HTMLButtonElement>(
+      "button[data-jump-sec]"
+    );
+    if (jumpBtn && currentResult) {
+      const sec = parseFloat(jumpBtn.dataset.jumpSec ?? "0");
+      if (!Number.isFinite(sec)) return;
+      stopPlayback();
+      void renderResultFrame(findNearestFrameIndex(sec));
+    }
   });
 
   // 疑い区間の時刻を手動入替欄にセットし、開始時刻へ移動する
