@@ -426,6 +426,32 @@ describe("6.2 同じ動画の記録は1件として数える", () => {
     expect(baselineForQ4).toBeNull();
   });
 
+  it("mode が異なる記録（fast と careful）は普段の自分（基準）に混ざらず、mode がない古い記録は fast 扱いになる", () => {
+    const legacyFastSessions = [
+      makeMockSession({ id: "m1", videoName: "a.mp4", videoSize: 1000 }),
+      makeMockSession({ id: "m2", videoName: "b.mp4", videoSize: 2000 }),
+      makeMockSession({ id: "m3", videoName: "c.mp4", videoSize: 3000 }),
+    ];
+
+    // careful の基準には fast（未設定）が入らない
+    const carefulBase = computeBaseline(
+      legacyFastSessions,
+      { ...cond, mode: "careful" },
+      undefined,
+      { videoName: "cur.mp4", videoSize: 4000, range: { startSec: 0, endSec: 10 } }
+    );
+    expect(carefulBase).toBeNull();
+
+    // fast の基準には mode 未設定の古い記録が入る
+    const fastBase = computeBaseline(
+      legacyFastSessions,
+      { ...cond, mode: "fast" },
+      undefined,
+      { videoName: "cur.mp4", videoSize: 4000, range: { startSec: 0, endSec: 10 } }
+    );
+    expect(fastBase).not.toBeNull();
+  });
+
   it("既定設定で shin の左右差が 10 度あり、ほかに差がなければ shin が選ばれる", () => {
     const summary = makeEmptySummary();
     summary["outer-extend"] = {

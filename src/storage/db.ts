@@ -59,6 +59,7 @@ export function buildSessionFromResult(params: {
     direction: r.settings.direction,
     modelId,
     dtype: r.dtype,
+    mode: r.mode ?? "fast",
     videoName: r.videoName,
     videoSize: r.videoSize,
     range: r.range,
@@ -158,7 +159,8 @@ export function findComparableSessions(
       s.capture === base.capture &&
       s.view === base.view &&
       s.modelId === base.modelId &&
-      s.dtype === base.dtype
+      s.dtype === base.dtype &&
+      (s.mode ?? "fast") === (base.mode ?? "fast")
   );
 }
 

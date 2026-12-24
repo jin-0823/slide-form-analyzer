@@ -3,6 +3,7 @@ import { CONFIG } from "../config";
 import { toLocalYmd } from "../utils/date";
 import type {
   Advice,
+  AnalysisMode,
   CaptureType,
   MetricId,
   MetricSummary,
@@ -41,6 +42,7 @@ export interface BaselineCondition {
   view: ViewType;
   modelId: string;
   dtype: string;
+  mode?: AnalysisMode;
 }
 
 export interface VideoIdentity {
@@ -127,6 +129,7 @@ export function computeBaseline(
       s.view === condition.view &&
       s.modelId === condition.modelId &&
       s.dtype === condition.dtype &&
+      (s.mode ?? "fast") === (condition.mode ?? "fast") &&
       s.detectionRate >= CONFIG.MIN_DETECTION_RATE - 1e-9
   );
 

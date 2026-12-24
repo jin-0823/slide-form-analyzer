@@ -11,6 +11,7 @@ export type ViewType = "side" | "front" | "back";
 export type Direction = "toRight" | "toLeft";
 export type FpsOption = 15 | 30;
 export type PoseModelVariant = "full" | "heavy" | "vitpose";
+export type AnalysisMode = "fast" | "careful";
 
 /** 元動画のピクセル座標（xは右が正、yは下が正） */
 export interface Point2D {
@@ -163,6 +164,8 @@ export interface Session {
   direction?: Direction;
   modelId: string;
   dtype: string;
+  /** 分析モード（fast: はやい分析 / careful: じっくり分析。未設定は fast 扱い） */
+  mode?: AnalysisMode;
   videoName: string; // 動画本体は保存しない
   videoSize?: number; // 同じ動画の判定用（任意）
   range: { startSec: number; endSec: number };
@@ -250,6 +253,8 @@ export interface Stage2Result {
   modelVariant: PoseModelVariant;
   /** 実際に読み込んだモデルの dtype（q4f16 / fp32 / float16 など） */
   dtype: string;
+  /** 分析モード（fast / careful） */
+  mode?: AnalysisMode;
   /** 使用した切り抜き倍率 */
   cropMultiplier: number;
   /** 1点でも欠けて同じコマを1.5倍枠で検出し直したコマ数 */

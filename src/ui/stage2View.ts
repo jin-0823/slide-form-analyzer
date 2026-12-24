@@ -2690,6 +2690,7 @@ export function mountStage2App(root: HTMLElement): void {
         view: r.settings.view,
         modelId,
         dtype,
+        mode: r.mode ?? "fast",
       },
       r.sessionId,
       currentVideo
